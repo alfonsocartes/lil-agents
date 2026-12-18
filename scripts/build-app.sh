@@ -32,6 +32,11 @@ mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Helpers" "$APP_DIR/Content
 cp "$BIN" "$APP_DIR/Contents/MacOS/LilAgents"
 cp "$HOOK_BIN" "$APP_DIR/Contents/Helpers/lilagents-hook"
 chmod 0755 "$APP_DIR/Contents/Helpers/lilagents-hook"
+if [[ "$CONFIG" == "release" ]]; then
+    echo "==> Stripping release binaries (keeping unstripped copies in $BIN_DIR)"
+    strip -x "$APP_DIR/Contents/MacOS/LilAgents"
+    strip -x "$APP_DIR/Contents/Helpers/lilagents-hook"
+fi
 cp "$ROOT/packaging/Info.plist" "$APP_DIR/Contents/Info.plist"
 cp "$ROOT/packaging/AppIcon.icns" "$APP_DIR/Contents/Resources/AppIcon.icns"
 
