@@ -7,34 +7,85 @@ import WidgetKit
 @Observable
 final class RefreshController {
     nonisolated static let refreshTaskIdentifier = "com.wandity.lilagents.refresh"
+    private nonisolated static let sharedRefresher = UsageRefresher(
+        snapshotStore: AppGroup.snapshotStore,
+        tokens: KeychainTokenStore()
+    )
 
     private let refresher: UsageRefresher
+    private var inFlightRefresh: Task<UsageSnapshot, Never>?
+    private var inFlightIsForced = false
     var snapshot: UsageSnapshot
 
     init() {
-        let store = AppGroup.snapshotStore
-        self.refresher = UsageRefresher(snapshotStore: store, tokens: KeychainTokenStore())
-        self.snapshot = store.load()
+        self.refresher = Self.sharedRefresher
+        self.snapshot = AppGroup.snapshotStore.load()
     }
 
     func refreshNow() async {
-        snapshot = await runRefresh { await refresher.refreshNow(settings: $0) }
+        await coalesceRefresh(force: true)
     }
 
     func refreshAll() async {
-        snapshot = await runRefresh { await refresher.refreshAll(settings: $0) }
+        await coalesceRefresh(force: false)
+    }
+
+    func toggleEnabled(_ kind: ProviderKind, enabled: Bool) async {
+        EnabledSettings.set(enabled, kind: kind)
+        let before = snapshot
+        let updated = await refresher.applyEnabledFlags(EnabledSettings.settings)
+        snapshot = updated
+        if enabled {
+            await refreshAll()
+            if snapshot == updated, updated != before {
+                WidgetCenter.shared.reloadAllTimelines()
+            }
+        } else if updated != before {
+            WidgetCenter.shared.reloadAllTimelines()
+        }
+    }
+
+    private func coalesceRefresh(force: Bool) async {
+        if let existing = inFlightRefresh {
+            if !force || inFlightIsForced {
+                snapshot = await existing.value
+                return
+            }
+            _ = await existing.value
+            if let next = inFlightRefresh, inFlightIsForced {
+                snapshot = await next.value
+                return
+            }
+        }
+        let task = Task { [weak self] () -> UsageSnapshot in
+            guard let self else { return AppGroup.snapshotStore.load() }
+            return await self.performRefresh(force: force)
+        }
+        inFlightRefresh = task
+        inFlightIsForced = force
+        let result = await task.value
+        if inFlightRefresh == task {
+            inFlightRefresh = nil
+            inFlightIsForced = false
+        }
+        snapshot = result
     }
 
     /// Persist the toggle first so widgets hide a provider immediately,
     /// then fetch. Handoff only auto-enables providers the user has never
     /// toggled — an explicit off is not flipped back on by a leftover token.
-    private func runRefresh(_ fetch: (UsageSettings) async -> UsageSnapshot) async -> UsageSnapshot {
+    private func performRefresh(force: Bool) async -> UsageSnapshot {
+        let before = snapshot
         importHandoffTokens()
         let settings = EnabledSettings.settings
         snapshot = await refresher.applyEnabledFlags(settings)
-        WidgetCenter.shared.reloadAllTimelines()
-        let result = await fetch(settings)
-        WidgetCenter.shared.reloadAllTimelines()
+        let result = force
+            ? await refresher.refreshNow(settings: settings)
+            : await refresher.refreshAll(settings: settings)
+        snapshot = result
+        if !Task.isCancelled, result != before {
+            WidgetCenter.shared.reloadAllTimelines()
+        }
         return result
     }
 
@@ -71,13 +122,12 @@ final class RefreshController {
         scheduleBackgroundRefresh()
         let box = BGTaskBox(task)
         let work = Task {
-            let refresher = UsageRefresher(
-                snapshotStore: AppGroup.snapshotStore,
-                tokens: KeychainTokenStore()
-            )
-            _ = await refresher.refreshAll(settings: EnabledSettings.settings)
-            WidgetCenter.shared.reloadAllTimelines()
-            box.complete(true)
+            let before = AppGroup.snapshotStore.load()
+            let after = await sharedRefresher.refreshAll(settings: EnabledSettings.settings)
+            if !Task.isCancelled, after != before {
+                WidgetCenter.shared.reloadAllTimelines()
+            }
+            box.complete(!Task.isCancelled)
         }
         task.expirationHandler = {
             work.cancel()

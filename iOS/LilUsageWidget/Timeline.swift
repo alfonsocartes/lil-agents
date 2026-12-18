@@ -3,31 +3,15 @@ import UsageCore
 import WidgetKit
 
 enum UsageTimeline {
-    static let interval: TimeInterval = 20 * 60
+    static let interval: TimeInterval = WidgetSchedule.defaultInterval
     static let appURL = URL(string: "lilusage://")!
 
     static func loadAndMaybeRefresh() async -> UsageSnapshot {
         AppGroup.snapshotStore.load()
     }
 
-    /// Next wake: earliest per-enabled-provider eligibility, so a 429 on Grok
-    /// does not delay Claude, and a late `getTimeline` does not add another
-    /// 20 minutes on top of `lastAttemptAt`.
     static func nextUpdate(snapshot: UsageSnapshot, now: Date = Date()) -> Date {
-        var candidates: [Date] = []
-        for kind in ProviderKind.allCases {
-            let slot = snapshot[kind]
-            guard slot.enabled else { continue }
-            if let retry = slot.retryAfterUntil, retry > now {
-                candidates.append(retry)
-            } else if let last = slot.lastAttemptAt {
-                candidates.append(last.addingTimeInterval(interval))
-            } else {
-                candidates.append(now.addingTimeInterval(interval))
-            }
-        }
-        let soonest = candidates.min() ?? now.addingTimeInterval(interval)
-        return max(soonest, now.addingTimeInterval(60))
+        WidgetSchedule.nextUpdate(snapshot: snapshot, now: now, interval: interval)
     }
 }
 
@@ -53,8 +37,9 @@ struct ProviderTimelineProvider: AppIntentTimelineProvider {
     }
 
     func timeline(for configuration: SelectProviderIntent, in context: Context) async -> Timeline<ProviderEntry> {
-        let entry = await makeEntry(kind: configuration.provider.kind)
-        let full = AppGroup.snapshotStore.load()
+        let full = await UsageTimeline.loadAndMaybeRefresh()
+        let kind = configuration.provider.kind
+        let entry = ProviderEntry(date: Date(), kind: kind, snapshot: full[kind])
         let next = UsageTimeline.nextUpdate(snapshot: full, now: entry.date)
         return Timeline(entries: [entry], policy: .after(next))
     }

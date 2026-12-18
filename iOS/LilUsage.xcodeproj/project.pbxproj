@@ -39,7 +39,6 @@
 		694DF515E782C818BFDE0CD6 /* GrokDeviceAuth.swift in Sources */ = {isa = PBXBuildFile; fileRef = 58514AC3AAA179C68E5CF8C7 /* GrokDeviceAuth.swift */; };
 		695A838FF0C45FB63572025D /* WidgetSetupPrompt.swift in Sources */ = {isa = PBXBuildFile; fileRef = C61BE9B5EE6DD6D2876E7215 /* WidgetSetupPrompt.swift */; };
 		6EA5DAFDE01D62872B6F52A3 /* RefreshController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 245908522F4F3FAF66D42641 /* RefreshController.swift */; };
-		770171BF2F7628536085DF02 /* UsageCore.framework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = A13FD1453D5F9A2E3E292336 /* UsageCore.framework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 		7C209EB0FEB925FB549AD39B /* KeychainTokenStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 62C6C95003E6D01783DCCF0A /* KeychainTokenStore.swift */; };
 		84696B5FB7757760D758AA06 /* SafariView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 57BBD9E7FC0016849B1DBA13 /* SafariView.swift */; };
 		85AA79D2B972DED5054BB482 /* RootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B4FAF89AD87E2031F21A810A /* RootView.swift */; };
@@ -114,17 +113,6 @@
 			dstSubfolderSpec = 10;
 			files = (
 				0ACF4C1C0B6BDFF2471EA4CB /* UsageCore.framework in Embed Frameworks */,
-			);
-			name = "Embed Frameworks";
-			runOnlyForDeploymentPostprocessing = 0;
-		};
-		C43AD55E6D54FD9443746DDB /* Embed Frameworks */ = {
-			isa = PBXCopyFilesBuildPhase;
-			buildActionMask = 2147483647;
-			dstPath = "";
-			dstSubfolderSpec = 10;
-			files = (
-				770171BF2F7628536085DF02 /* UsageCore.framework in Embed Frameworks */,
 			);
 			name = "Embed Frameworks";
 			runOnlyForDeploymentPostprocessing = 0;
@@ -404,7 +392,6 @@
 				006A2EA381A66F70B7E9ADD1 /* Sources */,
 				36393F1AAA883D69A6D11654 /* Resources */,
 				1992C28ED617E218860A78DE /* Frameworks */,
-				C43AD55E6D54FD9443746DDB /* Embed Frameworks */,
 			);
 			buildRules = (
 			);

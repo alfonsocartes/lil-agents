@@ -1,14 +1,61 @@
 import Foundation
 
 public enum TokenRefresh {
-    /// Serializes refresh POSTs so host + BGTask cannot spend the same
-    /// refresh_token concurrently.
-    private actor Gate {
-        func run<T: Sendable>(_ body: @Sendable () async throws -> T) async throws -> T {
-            try await body()
+    /// Coalesces concurrent refresh POSTs per provider so host + BGTask +
+    /// overlapping refreshes cannot spend the same rotating refresh_token twice.
+    public actor Gate {
+        public static let shared = Gate()
+        private var inFlight: [ProviderKind: Task<String?, Error>] = [:]
+
+        public init() {}
+
+        func run(
+            kind: ProviderKind,
+            operation: @escaping @Sendable () async throws -> String?
+        ) async throws -> String? {
+            if let existing = inFlight[kind] {
+                return try await existing.value
+            }
+            let task = Task<String?, Error> {
+                try await operation()
+            }
+            inFlight[kind] = task
+            defer {
+                if inFlight[kind] == task {
+                    inFlight.removeValue(forKey: kind)
+                }
+            }
+            return try await task.value
         }
     }
-    private static let gate = Gate()
+    /// Single-flight refresh backed by `TokenStoring`. Reads the latest stored
+    /// blob inside the coalesced task, performs the refresh, saves the updated
+    /// blob back to `tokens`, and returns it.
+    public static func refresh(
+        kind: ProviderKind,
+        tokens: any TokenStoring,
+        transport: @escaping @Sendable (URLRequest) async throws -> (Data, URLResponse),
+        now: Date = Date(),
+        antigravityClientSecret: String? = AntigravityOAuth.clientSecret,
+        gate: Gate = .shared
+    ) async throws -> String? {
+        try await gate.run(kind: kind) {
+            guard let raw = try tokens.load(kind: kind), !raw.isEmpty else {
+                return nil
+            }
+            guard let updated = try await refreshUnlocked(
+                kind: kind,
+                raw: raw,
+                transport: transport,
+                now: now,
+                antigravityClientSecret: antigravityClientSecret
+            ) else {
+                return nil
+            }
+            try tokens.save(kind: kind, raw: updated)
+            return updated
+        }
+    }
 
     /// Best-effort refresh using a refresh_token in the stored paste/JSON.
     /// Returns nil if there is nothing to refresh.
@@ -17,9 +64,10 @@ public enum TokenRefresh {
         raw: String,
         transport: @escaping @Sendable (URLRequest) async throws -> (Data, URLResponse),
         now: Date = Date(),
-        antigravityClientSecret: String? = AntigravityOAuth.clientSecret
+        antigravityClientSecret: String? = AntigravityOAuth.clientSecret,
+        gate: Gate = .shared
     ) async throws -> String? {
-        try await gate.run {
+        try await gate.run(kind: kind) {
             try await refreshUnlocked(
                 kind: kind,
                 raw: raw,
@@ -41,7 +89,7 @@ public enum TokenRefresh {
         guard let session, let refreshToken = session.refreshToken, !refreshToken.isEmpty else {
             return nil
         }
-        let tokens: OAuthTokens
+        var tokens: OAuthTokens
         switch kind {
         case .claude:
             tokens = try await refreshClaude(refreshToken: refreshToken, transport: transport, now: now)
@@ -68,7 +116,7 @@ public enum TokenRefresh {
                   !secret.isEmpty else {
                 return nil
             }
-            var t = try await refreshForm(
+            tokens = try await refreshForm(
                 url: OAuthClients.antigravityToken,
                 clientID: OAuthClients.antigravityID,
                 clientSecret: secret,
@@ -76,10 +124,9 @@ public enum TokenRefresh {
                 transport: transport,
                 now: now
             )
-            if t.refreshToken == nil || t.refreshToken?.isEmpty == true {
-                t.refreshToken = refreshToken
-            }
-            tokens = t
+        }
+        if tokens.refreshToken == nil || tokens.refreshToken?.isEmpty == true {
+            tokens.refreshToken = refreshToken
         }
         return CredentialBlob.encode(tokens, kind: kind)
     }
@@ -218,11 +265,7 @@ public enum TokenRefresh {
             "refresh_token": refreshToken,
             "client_id": OAuthClients.claudeID,
         ])
-        let (data, http) = try await OAuthHTTP.send(request, transport: transport)
-        guard (200..<300).contains(http.statusCode) else {
-            throw UsageFetchError.tokenExpired
-        }
-        return try parseTokenJSON(data, now: now)
+        return try await sendRefresh(request, transport: transport, now: now)
     }
 
     private static func refreshForm(
@@ -245,10 +288,44 @@ public enum TokenRefresh {
             params.append(("client_secret", clientSecret))
         }
         request.httpBody = FormURLEncoder.encode(params)
-        let (data, http) = try await OAuthHTTP.send(request, transport: transport)
-        guard (200..<300).contains(http.statusCode) else {
-            throw UsageFetchError.tokenExpired
+        return try await sendRefresh(request, transport: transport, now: now)
+    }
+
+    private static func sendRefresh(
+        _ request: URLRequest,
+        transport: @escaping @Sendable (URLRequest) async throws -> (Data, URLResponse),
+        now: Date
+    ) async throws -> OAuthTokens {
+        let (data, response) = try await HTTPRetryAfter.perform(request, transport: transport)
+        guard let http = response as? HTTPURLResponse else {
+            throw UsageFetchError.badResponse("non-HTTP response")
         }
-        return try parseTokenJSON(data, now: now)
+        let status = http.statusCode
+        if !(200..<300).contains(status) {
+            switch status {
+            case 400, 401, 403:
+                throw UsageFetchError.tokenExpired
+            case 429:
+                let retryAfter = HTTPRetryAfter.parseRetryAfter(
+                    http.value(forHTTPHeaderField: "Retry-After"),
+                    now: now
+                )
+                throw UsageFetchError.rateLimited(retryAfter: retryAfter)
+            default:
+                throw UsageFetchError.badResponse("HTTP \(status)")
+            }
+        }
+        do {
+            return try parseTokenJSON(data, now: now)
+        } catch let error as OAuthLoginError {
+            switch error {
+            case .badResponse(let message):
+                throw UsageFetchError.badResponse(message)
+            case .network(let message):
+                throw UsageFetchError.network(message)
+            default:
+                throw UsageFetchError.badResponse(String(describing: error))
+            }
+        }
     }
 }

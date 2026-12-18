@@ -109,3 +109,61 @@ import Testing
         #expect(!text.lowercased().contains("\"key\""))
     }
 }
+
+@Suite struct WidgetScheduleTests {
+    private let interval: TimeInterval = 20 * 60
+
+    @Test func freshSnapshotSchedulesAtLastAttemptPlusInterval() {
+        let snapshot = UsageSnapshot(
+            claude: ProviderSnapshot(
+                enabled: true,
+                lastAttemptAt: fixedNow.addingTimeInterval(-5 * 60)
+            ),
+            grok: .empty,
+            codex: .empty
+        )
+        let next = WidgetSchedule.nextUpdate(snapshot: snapshot, now: fixedNow, interval: interval)
+        #expect(next == fixedNow.addingTimeInterval(15 * 60))
+    }
+
+    @Test func staleSnapshotSchedulesFullIntervalFromNowInsteadOfSpinning() {
+        let stale = UsageSnapshot(
+            claude: ProviderSnapshot(
+                enabled: true,
+                lastAttemptAt: fixedNow.addingTimeInterval(-30 * 60)
+            ),
+            grok: .empty,
+            codex: .empty
+        )
+        let next = WidgetSchedule.nextUpdate(snapshot: stale, now: fixedNow, interval: interval)
+        #expect(next == fixedNow.addingTimeInterval(interval))
+
+        let exactBoundary = UsageSnapshot(
+            claude: ProviderSnapshot(
+                enabled: true,
+                lastAttemptAt: fixedNow.addingTimeInterval(-interval)
+            ),
+            grok: .empty,
+            codex: .empty
+        )
+        let boundaryNext = WidgetSchedule.nextUpdate(snapshot: exactBoundary, now: fixedNow, interval: interval)
+        #expect(boundaryNext == fixedNow.addingTimeInterval(interval))
+    }
+
+    @Test func retryAfterSnapshotSchedulesAtRetryDeadline() {
+        let snapshot = UsageSnapshot(
+            claude: ProviderSnapshot(
+                enabled: true,
+                lastAttemptAt: fixedNow.addingTimeInterval(-30 * 60)
+            ),
+            grok: ProviderSnapshot(
+                enabled: true,
+                lastAttemptAt: fixedNow.addingTimeInterval(-60),
+                retryAfterUntil: fixedNow.addingTimeInterval(5 * 60)
+            ),
+            codex: .empty
+        )
+        let next = WidgetSchedule.nextUpdate(snapshot: snapshot, now: fixedNow, interval: interval)
+        #expect(next == fixedNow.addingTimeInterval(5 * 60))
+    }
+}
