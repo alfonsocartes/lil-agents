@@ -33,6 +33,18 @@
       </item>
     -->
     <item>
+      <title>0.12.0</title>
+      <pubDate>Fri, 18 Dec 2026 13:36:11 +0000</pubDate>
+      <sparkle:version>96</sparkle:version>
+      <sparkle:shortVersionString>0.12.0</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+      <enclosure
+        url="https://github.com/alfonsocartes/lil-agents/releases/download/v0.12.0/lil-agents-0.12.0.zip"
+        length="3635281"
+        type="application/octet-stream"
+        sparkle:edSignature="W4kDByCj1y0Tjq0dXb1K7z7O4SVlhdc/VDHevVubn2h/OGkTxFsRSf1DM0iRx/E/Xh85bKsljQhoomaaSjIaCQ==" />
+    </item>
+    <item>
       <title>0.11.2</title>
       <pubDate>Sun, 27 Sep 2026 10:56:59 +0000</pubDate>
       <sparkle:version>93</sparkle:version>
