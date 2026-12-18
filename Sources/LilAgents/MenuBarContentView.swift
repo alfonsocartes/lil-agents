@@ -292,6 +292,16 @@ struct StatusIconLabel: View {
                 dimmed: usage.grok.isDimmed
             ))
         }
+        if usage.antigravity != .disabled {
+            let percent = usage.antigravity.usage?.weekly?.percent
+            rows.append(UsageMenuBarIcon.Row(
+                symbolName: AgentTool.antigravity.symbol,
+                logoImage: AgentTool.antigravity.logoImage,
+                text: UsageFormatting.percentLabel(percent),
+                percent: percent,
+                dimmed: usage.antigravity.isDimmed
+            ))
+        }
         return rows
     }
 

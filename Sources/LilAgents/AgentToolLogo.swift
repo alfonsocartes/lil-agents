@@ -9,6 +9,7 @@ extension AgentTool {
         case .claude: return "LogoClaude"
         case .codex: return "LogoCodex"
         case .grok: return "LogoGrok"
+        case .antigravity: return "LogoAntigravity"
         case .unknown: return nil
         }
     }

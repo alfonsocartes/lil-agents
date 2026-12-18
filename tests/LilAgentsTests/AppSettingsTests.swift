@@ -36,4 +36,17 @@ import Testing
             #expect(settings.sessionsEnabled == false)
         }
     }
+
+    @Test func antigravityUsageEnabledDefaultsOffAndPersists() {
+        withScratchDefaults { defaults in
+            let settings = AppSettings(defaults: defaults)
+            #expect(settings.antigravityUsageEnabled == false)
+
+            settings.antigravityUsageEnabled = true
+            #expect(defaults.object(forKey: "usage.antigravityEnabled") as? Bool == true)
+
+            let reloaded = AppSettings(defaults: defaults)
+            #expect(reloaded.antigravityUsageEnabled)
+        }
+    }
 }

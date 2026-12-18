@@ -1,0 +1,2 @@
+ANTIGRAVITY_OAUTH_CLIENT_SECRET =
+#include? "Secrets.xcconfig"

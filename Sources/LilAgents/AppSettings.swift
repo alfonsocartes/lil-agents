@@ -18,6 +18,7 @@ final class AppSettings {
         static let claudeUsageEnabled = "usage.claudeEnabled"
         static let codexUsageEnabled = "usage.codexEnabled"
         static let grokUsageEnabled = "usage.grokEnabled"
+        static let antigravityUsageEnabled = "usage.antigravityEnabled"
         static let shareTokensWithIPhone = "usage.shareTokensWithIPhone"
         static let sessionsEnabled = "sessions.enabled"
         static let showBackgroundSessions = "sessions.showBackground"
@@ -61,6 +62,12 @@ final class AppSettings {
     /// **false** — same rationale as `claudeUsageEnabled`.
     var grokUsageEnabled: Bool {
         didSet { defaults.set(grokUsageEnabled, forKey: Keys.grokUsageEnabled) }
+    }
+
+    /// Opt-in for Antigravity/Google usage tracking (Settings toggle). Default
+    /// **false** — same rationale as `claudeUsageEnabled`.
+    var antigravityUsageEnabled: Bool {
+        didSet { defaults.set(antigravityUsageEnabled, forKey: Keys.antigravityUsageEnabled) }
     }
 
     /// Opt-in: copy CLI tokens into iCloud Keychain for lil usage on iPhone.
@@ -131,6 +138,7 @@ final class AppSettings {
         claudeUsageEnabled = defaults.object(forKey: Keys.claudeUsageEnabled) as? Bool ?? false
         codexUsageEnabled = defaults.object(forKey: Keys.codexUsageEnabled) as? Bool ?? false
         grokUsageEnabled = defaults.object(forKey: Keys.grokUsageEnabled) as? Bool ?? false
+        antigravityUsageEnabled = defaults.object(forKey: Keys.antigravityUsageEnabled) as? Bool ?? false
         shareTokensWithIPhone = defaults.object(forKey: Keys.shareTokensWithIPhone) as? Bool ?? false
         sessionsEnabled = defaults.object(forKey: Keys.sessionsEnabled) as? Bool ?? true
         showBackgroundSessions = defaults.object(forKey: Keys.showBackgroundSessions) as? Bool ?? false

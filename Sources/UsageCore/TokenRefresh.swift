@@ -16,10 +16,17 @@ public enum TokenRefresh {
         kind: ProviderKind,
         raw: String,
         transport: @escaping @Sendable (URLRequest) async throws -> (Data, URLResponse),
-        now: Date = Date()
+        now: Date = Date(),
+        antigravityClientSecret: String? = AntigravityOAuth.clientSecret
     ) async throws -> String? {
         try await gate.run {
-            try await refreshUnlocked(kind: kind, raw: raw, transport: transport, now: now)
+            try await refreshUnlocked(
+                kind: kind,
+                raw: raw,
+                transport: transport,
+                now: now,
+                antigravityClientSecret: antigravityClientSecret
+            )
         }
     }
 
@@ -27,7 +34,8 @@ public enum TokenRefresh {
         kind: ProviderKind,
         raw: String,
         transport: @escaping @Sendable (URLRequest) async throws -> (Data, URLResponse),
-        now: Date
+        now: Date,
+        antigravityClientSecret: String?
     ) async throws -> String? {
         let session = try? refreshable(kind: kind, raw: raw, now: now)
         guard let session, let refreshToken = session.refreshToken, !refreshToken.isEmpty else {
@@ -55,6 +63,23 @@ public enum TokenRefresh {
                 transport: transport,
                 now: now
             )
+        case .antigravity:
+            guard let secret = antigravityClientSecret?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !secret.isEmpty else {
+                return nil
+            }
+            var t = try await refreshForm(
+                url: OAuthClients.antigravityToken,
+                clientID: OAuthClients.antigravityID,
+                clientSecret: secret,
+                refreshToken: refreshToken,
+                transport: transport,
+                now: now
+            )
+            if t.refreshToken == nil || t.refreshToken?.isEmpty == true {
+                t.refreshToken = refreshToken
+            }
+            tokens = t
         }
         return CredentialBlob.encode(tokens, kind: kind)
     }
@@ -97,6 +122,13 @@ public enum TokenRefresh {
                 return Session(refreshToken: single.refreshToken, expiresAt: ISO8601Dates.parse(single.expiresAt))
             }
             return Session()
+        case .antigravity:
+            let decoder = JSONDecoder()
+            decoder.keyDecodingStrategy = .convertFromSnakeCase
+            let file = try decoder.decode(AntigravityFile.self, from: data)
+            let refreshToken = file.token?.refreshToken ?? file.refreshToken
+            let expiry = file.token?.expiry ?? file.token?.expiresAt ?? file.expiry ?? file.expiresAt
+            return Session(refreshToken: refreshToken, expiresAt: ISO8601Dates.parse(expiry))
         }
     }
 
@@ -161,6 +193,18 @@ public enum TokenRefresh {
         }
     }
 
+    private struct AntigravityFile: Decodable {
+        struct Token: Decodable {
+            var refreshToken: String?
+            var expiry: String?
+            var expiresAt: String?
+        }
+        var token: Token?
+        var refreshToken: String?
+        var expiry: String?
+        var expiresAt: String?
+    }
+
     private static func refreshClaude(
         refreshToken: String,
         transport: @escaping @Sendable (URLRequest) async throws -> (Data, URLResponse),
@@ -184,6 +228,7 @@ public enum TokenRefresh {
     private static func refreshForm(
         url: URL,
         clientID: String,
+        clientSecret: String? = nil,
         refreshToken: String,
         transport: @escaping @Sendable (URLRequest) async throws -> (Data, URLResponse),
         now: Date
@@ -191,11 +236,15 @@ public enum TokenRefresh {
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
-        request.httpBody = FormURLEncoder.encode([
+        var params: [(String, String)] = [
             ("grant_type", "refresh_token"),
             ("refresh_token", refreshToken),
             ("client_id", clientID),
-        ])
+        ]
+        if let clientSecret {
+            params.append(("client_secret", clientSecret))
+        }
+        request.httpBody = FormURLEncoder.encode(params)
         let (data, http) = try await OAuthHTTP.send(request, transport: transport)
         guard (200..<300).contains(http.statusCode) else {
             throw UsageFetchError.tokenExpired

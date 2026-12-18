@@ -226,7 +226,7 @@ final class SessionStore {
     /// Map an event to a status transition, or nil to leave status unchanged.
     private static func status(for event: HookEvent) -> SessionStatus? {
         switch event.event {
-        case "SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse":
+        case "SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PreInvocation", "PostInvocation":
             return .working
         case "PermissionRequest":                       // Codex
             return .waitingApproval

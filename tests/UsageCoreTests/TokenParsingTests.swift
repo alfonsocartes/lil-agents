@@ -7,6 +7,7 @@ import Testing
         #expect(KeychainTokenStore.service(for: .claude) == "com.wandity.lilagents.token.claude")
         #expect(KeychainTokenStore.service(for: .grok) == "com.wandity.lilagents.token.grok")
         #expect(KeychainTokenStore.service(for: .codex) == "com.wandity.lilagents.token.codex")
+        #expect(KeychainTokenStore.service(for: .antigravity) == "com.wandity.lilagents.token.antigravity")
         #expect(KeychainTokenStore.accessGroupSuffix == "group.com.wandity.lilagents")
     }
 }
@@ -142,6 +143,54 @@ import Testing
     @Test func macCatCommandIsNotAToken() {
         expectCredentialsMissing { try TokenParsing.grok("cat ~/.grok/auth.json") }
         expectCredentialsMissing { try TokenParsing.codex("cat ~/.codex/auth.json") }
+        expectCredentialsMissing { try TokenParsing.antigravity("cat ~/.gemini/antigravity-cli/antigravity-oauth-token") }
+    }
+
+    @Test func antigravityNestedJSONWithNanosecondExpiryDecodes() throws {
+        let raw = """
+        {
+          "auth_method": "consumer",
+          "token": {
+            "access_token": "ya29.nano",
+            "token_type": "Bearer",
+            "refresh_token": "1//ref",
+            "expiry": "2026-12-18T03:15:38.401313738+01:00"
+          }
+        }
+        """
+        let credentials = try TokenParsing.antigravity(raw)
+        #expect(credentials.accessToken == "ya29.nano")
+
+        let expected = ISO8601DateFormatter()
+        expected.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        #expect(credentials.expiresAt == expected.date(from: "2026-12-18T03:15:38.401+01:00"))
+    }
+
+    @Test func antigravityFlatAndCamelCaseJSONDecodes() throws {
+        let flat = try TokenParsing.antigravity(
+            #"{"access_token": "ya29.flat", "expiry": "2026-12-18T03:15:38Z"}"#
+        )
+        #expect(flat.accessToken == "ya29.flat")
+        #expect(flat.expiresAt != nil)
+
+        let camel = try TokenParsing.antigravity(
+            #"{"token": {"accessToken": "ya29.camel", "expiresAt": "2026-12-18T03:15:38Z"}}"#
+        )
+        #expect(camel.accessToken == "ya29.camel")
+        #expect(camel.expiresAt != nil)
+    }
+
+    @Test func antigravityBareTokenHasNilExpiry() throws {
+        let credentials = try TokenParsing.antigravity("  ya29.bare  ")
+        #expect(credentials.accessToken == "ya29.bare")
+        #expect(credentials.expiresAt == nil)
+    }
+
+    @Test func antigravityInvalidInputsFail() {
+        expectCredentialsMissing { try TokenParsing.antigravity("   ") }
+        expectCredentialsMissing { try TokenParsing.antigravity(#"{"token": {"access_token": ""}}"#) }
+        expectCredentialsMissing { try TokenParsing.antigravity(#"{"token": {"expiry": "2026-12-18T03:15:38Z"}}"#) }
+        expectCredentialsMissing { try TokenParsing.antigravity("{not json") }
     }
 
     private func expectCredentialsMissing<T>(_ body: () throws -> T) {

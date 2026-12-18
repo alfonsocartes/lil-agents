@@ -43,6 +43,16 @@ import Testing
         #expect(snapshot.hasSignedInProvider)
     }
 
+    @Test func antigravityUsageCountsAsSignedIn() {
+        var snapshot = UsageSnapshot.empty
+        snapshot.antigravity.usage = ProviderUsage(
+            session: UsageWindow(percent: 15),
+            weekly: nil,
+            fetchedAt: fixedNow
+        )
+        #expect(snapshot.hasSignedInProvider)
+    }
+
     @Test func credentialsMissingIsNotSignedIn() {
         var snapshot = UsageSnapshot.empty
         snapshot.claude.enabled = true

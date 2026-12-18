@@ -7,6 +7,7 @@ import Testing
         #expect(IPhoneTokenHandoff.service("claude") == "com.wandity.lilagents.token.claude")
         #expect(IPhoneTokenHandoff.service("grok") == "com.wandity.lilagents.token.grok")
         #expect(IPhoneTokenHandoff.service("codex") == "com.wandity.lilagents.token.codex")
+        #expect(IPhoneTokenHandoff.service("antigravity") == "com.wandity.lilagents.token.antigravity")
     }
 
     @Test func disableDoesNotDelete() {

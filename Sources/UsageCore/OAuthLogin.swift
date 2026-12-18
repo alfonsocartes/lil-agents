@@ -17,6 +17,29 @@ enum OAuthClients {
     static let grokDevice = URL(string: "https://auth.x.ai/oauth2/device/code")!
     static let grokToken = URL(string: "https://auth.x.ai/oauth2/token")!
     static let grokScopes = "openid profile email offline_access grok-cli:access api:access"
+
+    static let antigravityID = "1071006060591-tmhssin2h21lcre235vtolojh4g403ep.apps.googleusercontent.com"
+    static let antigravityAuthorize = URL(string: "https://accounts.google.com/o/oauth2/auth")!
+    static let antigravityToken = URL(string: "https://oauth2.googleapis.com/token")!
+    static let antigravityScopes = "https://www.googleapis.com/auth/cloud-platform https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/userinfo.profile https://www.googleapis.com/auth/cclog https://www.googleapis.com/auth/experimentsandconfigs"
+
+    static var antigravityClientSecret: String? {
+        if let plist = Bundle.main.object(forInfoDictionaryKey: "AntigravityOAuthClientSecret") as? String {
+            let trimmed = plist.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty && !trimmed.contains("$(") {
+                return trimmed
+            }
+        }
+        if let env = ProcessInfo.processInfo.environment["ANTIGRAVITY_OAUTH_CLIENT_SECRET"] {
+            let trimmed = env.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { return trimmed }
+        }
+        return nil
+    }
+
+    static var hasAntigravityClientSecret: Bool {
+        antigravityClientSecret != nil
+    }
 }
 
 public struct OAuthTokens: Equatable, Sendable {
@@ -99,11 +122,29 @@ public enum CredentialBlob {
         return json([key: entry])
     }
 
+    static func antigravity(_ tokens: OAuthTokens) -> String {
+        var token: [String: Any] = [
+            "access_token": tokens.accessToken,
+            "token_type": "Bearer",
+        ]
+        if let refresh = tokens.refreshToken { token["refresh_token"] = refresh }
+        if let expires = tokens.expiresAt {
+            let formatter = ISO8601DateFormatter()
+            formatter.formatOptions = [.withInternetDateTime]
+            token["expiry"] = formatter.string(from: expires)
+        }
+        return json([
+            "auth_method": "consumer",
+            "token": token,
+        ])
+    }
+
     public static func encode(_ tokens: OAuthTokens, kind: ProviderKind) -> String {
         switch kind {
         case .claude: claude(tokens)
         case .codex: codex(tokens)
         case .grok: grok(tokens)
+        case .antigravity: antigravity(tokens)
         }
     }
 

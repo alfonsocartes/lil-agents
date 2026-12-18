@@ -23,7 +23,7 @@ extension UsageSnapshot {
     /// fetch error that isn't "no credentials". Toggling a provider on
     /// without signing in does not count.
     public var hasSignedInProvider: Bool {
-        [claude, grok, codex].contains { $0.isSignedIn }
+        [claude, grok, codex, antigravity].contains { $0.isSignedIn }
     }
 }
 

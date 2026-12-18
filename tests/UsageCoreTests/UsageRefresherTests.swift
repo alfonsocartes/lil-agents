@@ -294,6 +294,63 @@ import Testing
         #expect(snapshot.claude.usage == nil)
     }
 
+    @Test func productionPathParsesAntigravityTokenAndFetches() async throws {
+        let dir = makeTempDir(); defer { cleanup(dir) }
+        let tokens = MemoryTokenStore([
+            .antigravity: #"{"auth_method":"consumer","token":{"access_token":"ya29.ag","expiry":"2099-01-01T00:00:00Z"}}"#
+        ])
+        let body = """
+        {
+          "groups": [
+            {
+              "displayName": "Gemini Models",
+              "buckets": [
+                {"bucketId": "gemini-5h", "window": "5h", "remainingFraction": 0.91},
+                {"bucketId": "gemini-weekly", "window": "weekly", "remainingFraction": 0.36}
+              ]
+            }
+          ]
+        }
+        """
+        let transport = TransportSpy([.success(status: 200, body: Data(body.utf8))])
+        let refresher = UsageRefresher(
+            snapshotStore: SnapshotStore(directory: dir),
+            tokens: tokens,
+            now: { fixedNow },
+            transport: transport.handle
+        )
+
+        let snapshot = await refresher.refreshAll(settings: UsageSettings(antigravityEnabled: true), minAge: 60)
+        #expect(transport.callCount == 1)
+        #expect(transport.requests.first?.httpMethod == "POST")
+        #expect(transport.requests.first?.value(forHTTPHeaderField: "Authorization") == "Bearer ya29.ag")
+        #expect(transport.requests.first?.value(forHTTPHeaderField: "User-Agent") == "antigravity/cli/1.6.0")
+        let sessionPercent = try #require(snapshot.antigravity.usage?.session?.percent)
+        let weeklyPercent = try #require(snapshot.antigravity.usage?.weekly?.percent)
+        #expect(abs(sessionPercent - 9.0) < 0.001)
+        #expect(abs(weeklyPercent - 64.0) < 0.001)
+        #expect(snapshot.antigravity.lastError == nil)
+    }
+
+    @Test func productionPathHonorsAntigravityLocalExpiryWithoutNetwork() async {
+        let dir = makeTempDir(); defer { cleanup(dir) }
+        let tokens = MemoryTokenStore([
+            .antigravity: #"{"token":{"access_token":"ya29.old","expiry":"2020-01-01T00:00:00Z"}}"#
+        ])
+        let transport = TransportSpy([.success(status: 200, body: Data("{}".utf8))])
+        let refresher = UsageRefresher(
+            snapshotStore: SnapshotStore(directory: dir),
+            tokens: tokens,
+            now: { fixedNow },
+            transport: transport.handle
+        )
+
+        let snapshot = await refresher.refreshAll(settings: UsageSettings(antigravityEnabled: true), minAge: 60)
+        #expect(transport.callCount == 0)
+        #expect(snapshot.antigravity.lastError == .tokenExpired)
+        #expect(snapshot.antigravity.usage == nil)
+    }
+
     private struct Env {
         var dir: URL
         var store: SnapshotStore

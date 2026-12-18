@@ -12,7 +12,7 @@ struct WidgetSetupCard: View {
                 step("2. Tap **Edit**, then **Add Widget**")
                 step("3. Search **lil usage**")
                 step("4. Add **Stack** (every signed-in provider) or **Provider** (one)")
-                step("5. For Provider: touch and hold the widget, tap **Edit Widget**, and pick Claude, Codex, or Grok")
+                step("5. For Provider: touch and hold the widget, tap **Edit Widget**, and pick Claude, Codex, Grok, or Antigravity")
             }
             Button("Got it") {
                 onDismiss()

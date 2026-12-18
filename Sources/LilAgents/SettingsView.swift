@@ -176,8 +176,9 @@ struct SettingsView: View {
             Toggle("Show Claude usage", isOn: $settings.claudeUsageEnabled)
             Toggle("Show Codex usage", isOn: $settings.codexUsageEnabled)
             Toggle("Show Grok usage", isOn: $settings.grokUsageEnabled)
+            Toggle("Show Antigravity usage", isOn: $settings.antigravityUsageEnabled)
 
-            Text("Reads the CLI sign-in and asks Anthropic, OpenAI, or xAI for current usage.")
+            Text("Reads the CLI sign-in and asks Anthropic, OpenAI, xAI, or Google for current usage.")
                 .font(.system(size: 11))
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)

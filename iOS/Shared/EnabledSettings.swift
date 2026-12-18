@@ -5,6 +5,7 @@ enum EnabledSettings {
     private static let claudeKey = "usage.claudeEnabled"
     private static let grokKey = "usage.grokEnabled"
     private static let codexKey = "usage.codexEnabled"
+    private static let antigravityKey = "usage.antigravityEnabled"
 
     static var claudeEnabled: Bool {
         get { AppGroup.defaults.bool(forKey: claudeKey) }
@@ -21,11 +22,17 @@ enum EnabledSettings {
         set { AppGroup.defaults.set(newValue, forKey: codexKey) }
     }
 
+    static var antigravityEnabled: Bool {
+        get { AppGroup.defaults.bool(forKey: antigravityKey) }
+        set { AppGroup.defaults.set(newValue, forKey: antigravityKey) }
+    }
+
     static var settings: UsageSettings {
         UsageSettings(
             claudeEnabled: claudeEnabled,
             grokEnabled: grokEnabled,
-            codexEnabled: codexEnabled
+            codexEnabled: codexEnabled,
+            antigravityEnabled: antigravityEnabled
         )
     }
 
@@ -34,6 +41,7 @@ enum EnabledSettings {
         case .claude: claudeEnabled
         case .grok: grokEnabled
         case .codex: codexEnabled
+        case .antigravity: antigravityEnabled
         }
     }
 
@@ -51,6 +59,7 @@ enum EnabledSettings {
         case .claude: claudeEnabled = enabled
         case .grok: grokEnabled = enabled
         case .codex: codexEnabled = enabled
+        case .antigravity: antigravityEnabled = enabled
         }
     }
 
@@ -59,6 +68,7 @@ enum EnabledSettings {
         case .claude: claudeKey
         case .grok: grokKey
         case .codex: codexKey
+        case .antigravity: antigravityKey
         }
     }
 }

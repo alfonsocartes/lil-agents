@@ -19,7 +19,7 @@ import Synchronization
 /// per-event shapes are skipped rather than replaced. Grok's
 /// `~/.grok/hooks/lilagents.json` is fully owned and overwritten each launch.
 enum HookInstaller {
-    struct Status { var claude: Bool; var codex: Bool; var grok: Bool }
+    struct Status { var claude: Bool; var codex: Bool; var grok: Bool; var antigravity: Bool }
 
     enum Error: Swift.Error, Equatable {
         case unreadableConfig(URL)
@@ -116,6 +116,10 @@ enum HookInstaller {
     // after this ships.
     private static var legacyGrokHooksURL: URL {
         grokHome.appendingPathComponent("hooks/agentdeck.json")
+    }
+
+    private static var antigravityHooksURL: URL {
+        homeDirectory.appendingPathComponent(".gemini/config/hooks.json")
     }
 
     private static var forwarderScriptURL: URL {
@@ -237,10 +241,12 @@ enum HookInstaller {
         // TODO(rename cleanup): exists solely to migrate the pre-rename
         // install. Delete one release after this ships.
         let legacyGrokText = (try? String(contentsOf: legacyGrokHooksURL, encoding: .utf8)) ?? ""
+        let antigravityText = (try? String(contentsOf: antigravityHooksURL, encoding: .utf8)) ?? ""
         return Status(
             claude: mentionsForwarder(claudeText),
             codex: mentionsForwarder(codexText),
-            grok: mentionsForwarder(grokText) || mentionsForwarder(legacyGrokText)
+            grok: mentionsForwarder(grokText) || mentionsForwarder(legacyGrokText),
+            antigravity: mentionsForwarder(antigravityText)
         )
     }
 
@@ -253,7 +259,7 @@ enum HookInstaller {
         // Each CLI is independent: a corrupt Claude settings.json must not
         // skip Codex/Grok (and the reverse).
         var firstError: Swift.Error?
-        for step in [installClaudeHooks, installCodexHooks, installGrokHooks] {
+        for step in [installClaudeHooks, installCodexHooks, installGrokHooks, installAntigravityHooks] {
             do { try step() }
             catch {
                 if firstError == nil { firstError = error }
@@ -268,6 +274,7 @@ enum HookInstaller {
         try uninstallClaudeHooks()
         try uninstallCodexHooks()
         try uninstallGrokHooks()
+        try uninstallAntigravityHooks()
 
         let fm = FileManager.default
         try? fm.removeItem(at: forwarderScriptURL)
@@ -320,6 +327,14 @@ enum HookInstaller {
           stdin_json="$(cat)"
         fi
 
+        if [ "$TOOL" = "antigravity" ]; then
+          case "$EVENT" in
+            Stop)       printf '{"decision":""}\\n' ;;
+            PreToolUse) ;;
+            *)          printf '{}\\n' ;;
+          esac
+        fi
+
         # Grok dual-fires Claude-compat hooks. Retag via GROK_HOOK_EVENT, not
         # GROK_SESSION_ID (a nested `claude` spawned from Grok might inherit it).
         if [ -n "${GROK_HOOK_EVENT:-}" ]; then
@@ -346,10 +361,11 @@ enum HookInstaller {
         # controlling terminal is reported as headless rather than borrowing
         # an ancestor's pane.
         case "$TOOL" in
-          claude) owner_match="claude" ;;
-          codex)  owner_match="codex" ;;
-          grok)   owner_match="grok" ;;
-          *)      owner_match="" ;;
+          claude)      owner_match="claude" ;;
+          codex)       owner_match="codex" ;;
+          grok)        owner_match="grok" ;;
+          antigravity) owner_match="agy" ;;
+          *)           owner_match="" ;;
         esac
 
         tty=""
@@ -667,6 +683,20 @@ enum HookInstaller {
             if "notification_type" not in data and "notificationType" in data:
                 data["notification_type"] = data["notificationType"]
 
+            # Antigravity's stdin JSON uses camelCase fields. Copy into the
+            # snake_case fields HookEvent decodes, without overwriting existing keys.
+            if "session_id" not in data and "conversationId" in data:
+                data["session_id"] = data["conversationId"]
+            if (
+                not data.get("cwd")
+                and isinstance(data.get("workspacePaths"), list)
+                and data["workspacePaths"]
+                and isinstance(data["workspacePaths"][0], str)
+            ):
+                data["cwd"] = data["workspacePaths"][0]
+            if "reason" not in data and "terminationReason" in data:
+                data["reason"] = data["terminationReason"]
+
             for key, env_name in ENV_FIELDS.items():
                 value = env_value(env_name)
                 if value:
@@ -824,6 +854,62 @@ enum HookInstaller {
         // TODO(rename cleanup): exists solely to migrate the pre-rename
         // install. Delete one release after this ships.
         try? FileManager.default.removeItem(at: legacyGrokHooksURL)
+    }
+
+    // MARK: - Antigravity CLI (~/.gemini/config/hooks.json)
+
+    private static let antigravityFlatEvents = [
+        "SessionStart", "PreInvocation", "Stop",
+    ]
+
+    private static func desiredAntigravityConfig() -> [String: Any] {
+        var config: [String: Any] = [:]
+        for event in antigravityFlatEvents {
+            config[event] = [[
+                "type": "command",
+                "command": command(for: "antigravity", event: event),
+                "timeout": 10,
+            ]]
+        }
+        config["PreToolUse"] = [[
+            "matcher": "*",
+            "hooks": [[
+                "type": "command",
+                "command": command(for: "antigravity", event: "PreToolUse"),
+                "timeout": 10,
+            ]],
+        ]]
+        return config
+    }
+
+    private static func installAntigravityHooks() throws {
+        let fm = FileManager.default
+        var root: [String: Any] = [:]
+        if let existing = try readJSONObject(at: antigravityHooksURL) {
+            root = existing
+        }
+
+        let desired = desiredAntigravityConfig()
+        if let current = root["lilagents"] as? [String: Any],
+           NSDictionary(dictionary: current).isEqual(to: desired) {
+            return
+        }
+
+        root["lilagents"] = desired
+        try fm.createDirectory(at: antigravityHooksURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let data = try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys])
+        try data.write(to: antigravityHooksURL, options: .atomic)
+    }
+
+    private static func uninstallAntigravityHooks() throws {
+        guard let data = try? Data(contentsOf: antigravityHooksURL),
+              var root = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        else { return }
+
+        guard root.removeValue(forKey: "lilagents") != nil else { return }
+
+        let out = try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys])
+        try out.write(to: antigravityHooksURL, options: .atomic)
     }
 
     // MARK: - Shared matcher-group merge/prune helpers

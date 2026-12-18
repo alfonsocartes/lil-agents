@@ -28,7 +28,7 @@ enum IPhoneTokenHandoff {
     @MainActor
     static func sync(enabled: Bool) {
         lastError = nil
-        for name in ["claude", "grok", "codex"] {
+        for name in ["claude", "grok", "codex", "antigravity"] {
             switch action(enabled: enabled, cliBlob: readCLIBlob(name)) {
             case .skip:
                 continue
@@ -58,6 +58,9 @@ enum IPhoneTokenHandoff {
             return stringContents(url)
         case "codex":
             let url = home.appendingPathComponent(".codex/auth.json")
+            return stringContents(url)
+        case "antigravity":
+            let url = home.appendingPathComponent(".gemini/antigravity-cli/antigravity-oauth-token")
             return stringContents(url)
         default:
             return nil

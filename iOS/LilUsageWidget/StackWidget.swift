@@ -13,7 +13,7 @@ struct StackWidget: Widget {
         }
         .configurationDisplayName("Stack")
         .description("Usage for every enabled provider.")
-        .supportedFamilies([.systemMedium])
+        .supportedFamilies([.systemMedium, .systemLarge])
     }
 }
 
@@ -34,7 +34,7 @@ struct StackWidgetView: View {
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: enabledKinds.count >= 4 ? 4 : 8) {
                 ForEach(enabledKinds, id: \.self) { kind in
                     ProviderUsageBody(
                         kind: kind,

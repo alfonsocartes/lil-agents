@@ -13,6 +13,8 @@ struct SignInSheet: View {
     @State private var phase: Phase = .idle
     @State private var claudeCode = ""
     @State private var claudeStart: ClaudeOAuthStart?
+    @State private var antigravityToken = ""
+    @State private var antigravityError: String?
     @State private var safariURL: URL?
     @State private var showingSafari = false
     @State private var copiedCode = false
@@ -24,6 +26,8 @@ struct SignInSheet: View {
         case device(code: String, url: URL)
         case waiting
         case claudePaste
+        case antigravityLoopback
+        case antigravityPaste
         case failed(String)
     }
 
@@ -71,6 +75,50 @@ struct SignInSheet: View {
                     }
                     .buttonStyle(.borderedProminent)
                     .disabled(claudeCode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                case .antigravityLoopback:
+                    Text("Sign in with Google in the page that opens.")
+                    if safariURL != nil {
+                        Button("Open login page") { showingSafari = true }
+                            .buttonStyle(.borderedProminent)
+                    }
+                    ProgressView("Waiting for Google sign-in…")
+                    Button("Paste token instead") {
+                        task?.cancel()
+                        task = nil
+                        showingSafari = false
+                        antigravityError = nil
+                        phase = .antigravityPaste
+                    }
+                    .buttonStyle(.bordered)
+                case .antigravityPaste:
+                    Text("Paste ~/.gemini/antigravity-cli/antigravity-oauth-token JSON or an access token.")
+                    TextField("Paste token or JSON", text: $antigravityToken)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .keyboardType(.asciiCapable)
+                        .textFieldStyle(.roundedBorder)
+                        .onChange(of: antigravityToken) { _, _ in
+                            antigravityError = nil
+                        }
+                    ClipboardPasteButton {
+                        antigravityToken = $0
+                        antigravityError = nil
+                    }
+                    if let antigravityError {
+                        Text(antigravityError)
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                    }
+                    if !AntigravityOAuth.hasClientSecret {
+                        Text("Add ANTIGRAVITY_OAUTH_CLIENT_SECRET in iOS/Secrets.xcconfig to enable direct Google sign-in and background refresh, or use Send tokens to iPhone on your Mac.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Button("Continue") {
+                        finishAntigravityPaste()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(antigravityToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 case .failed(let message):
                     Text(message)
                         .foregroundStyle(.red)
@@ -122,6 +170,14 @@ struct SignInSheet: View {
         case .grok:
             phase = .idle
             task = Task { await runGrok() }
+        case .antigravity:
+            if AntigravityOAuth.hasClientSecret {
+                phase = .idle
+                task = Task { await runAntigravity() }
+            } else {
+                antigravityError = nil
+                phase = .antigravityPaste
+            }
         }
     }
 
@@ -175,6 +231,53 @@ struct SignInSheet: View {
             phase = .failed(message(error))
         } catch {
             phase = .failed("Couldn't exchange the code")
+        }
+    }
+
+    private func runAntigravity() async {
+        do {
+            let server = try await LoopbackOAuthServer.start()
+            defer { server.stop() }
+            if Task.isCancelled { return }
+            let start = AntigravityOAuth.start(redirectURI: server.redirectURI)
+            safariURL = start.authorizationURL
+            phase = .antigravityLoopback
+            showingSafari = true
+            let callbackURL = try await server.waitForCallback()
+            if Task.isCancelled { return }
+            showingSafari = false
+            phase = .waiting
+            let code = try AntigravityOAuth.extractCode(
+                from: callbackURL.absoluteString,
+                expectedState: start.pkce.state
+            )
+            let tokens = try await AntigravityOAuth.exchange(
+                code: code,
+                redirectURI: start.redirectURI,
+                pkce: start.pkce,
+                transport: urlTransport
+            )
+            if Task.isCancelled { return }
+            succeed(CredentialBlob.encode(tokens, kind: .antigravity))
+        } catch is CancellationError {
+            return
+        } catch let error as OAuthLoginError {
+            showingSafari = false
+            phase = .failed(message(error))
+        } catch {
+            showingSafari = false
+            phase = .failed("Sign-in failed")
+        }
+    }
+
+    private func finishAntigravityPaste() {
+        let trimmed = antigravityToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        do {
+            _ = try TokenParsing.antigravity(trimmed)
+            antigravityError = nil
+            succeed(trimmed)
+        } catch {
+            antigravityError = "Couldn’t read a token. Paste ~/.gemini/antigravity-cli/antigravity-oauth-token JSON or an access token."
         }
     }
 

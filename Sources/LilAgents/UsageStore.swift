@@ -9,6 +9,7 @@ private enum UsageProviderKind: Hashable {
     case claude
     case codex
     case grok
+    case antigravity
 }
 
 /// Holds each provider's usage lifecycle and drives polling. Mirrors
@@ -23,6 +24,7 @@ final class UsageStore {
     private(set) var claude: ProviderUsageState = .disabled
     private(set) var codex: ProviderUsageState = .disabled
     private(set) var grok: ProviderUsageState = .disabled
+    private(set) var antigravity: ProviderUsageState = .disabled
 
     /// Test seam: the store's clock — mirrors `SessionStore.now`. Production
     /// default (`Date()`) leaves behavior unchanged; tests set this to
@@ -34,6 +36,7 @@ final class UsageStore {
     private let claudeProvider: any UsageProviding
     private let codexProvider: any UsageProviding
     private let grokProvider: any UsageProviding
+    private let antigravityProvider: any UsageProviding
 
     /// In-flight fetch per provider. `refresh()`/`refreshIfStale()` both
     /// route through `refresh(_:)` below, which checks this before starting
@@ -73,12 +76,14 @@ final class UsageStore {
         settings: AppSettings,
         claudeProvider: any UsageProviding = ClaudeUsageFetcher(),
         codexProvider: any UsageProviding = CodexUsageFetcher(),
-        grokProvider: any UsageProviding = GrokUsageFetcher()
+        grokProvider: any UsageProviding = GrokUsageFetcher(),
+        antigravityProvider: any UsageProviding = AntigravityUsageFetcher()
     ) {
         self.settings = settings
         self.claudeProvider = claudeProvider
         self.codexProvider = codexProvider
         self.grokProvider = grokProvider
+        self.antigravityProvider = antigravityProvider
         applyEnabledState()
         armSettingsObservation()
     }
@@ -93,7 +98,8 @@ final class UsageStore {
         async let claudeDone: Void = refresh(.claude)
         async let codexDone: Void = refresh(.codex)
         async let grokDone: Void = refresh(.grok)
-        _ = await (claudeDone, codexDone, grokDone)
+        async let antigravityDone: Void = refresh(.antigravity)
+        _ = await (claudeDone, codexDone, grokDone, antigravityDone)
     }
 
     /// Fire-and-forget refresh, gated per provider on `lastAttemptAt` (so a
@@ -103,7 +109,7 @@ final class UsageStore {
     /// would otherwise allow a retry sooner). Disabled providers are
     /// skipped entirely — never even recorded in `lastAttemptAt`.
     func refreshIfStale(minAge: TimeInterval = 60) {
-        for kind in [UsageProviderKind.claude, .codex, .grok] {
+        for kind in [UsageProviderKind.claude, .codex, .grok, .antigravity] {
             guard isEnabled(kind) else { continue }
             let current = now()
             if let retryUntil = retryAfterUntil[kind], current < retryUntil { continue }
@@ -190,6 +196,7 @@ final class UsageStore {
         updateProviderState(.claude, enabled: settings.claudeUsageEnabled)
         updateProviderState(.codex, enabled: settings.codexUsageEnabled)
         updateProviderState(.grok, enabled: settings.grokUsageEnabled)
+        updateProviderState(.antigravity, enabled: settings.antigravityUsageEnabled)
         updateTimer()
     }
 
@@ -220,7 +227,10 @@ final class UsageStore {
     /// while at least one provider is enabled, so a fully-disabled
     /// `UsageStore` makes zero network calls, ever.
     private func updateTimer() {
-        let shouldRun = settings.claudeUsageEnabled || settings.codexUsageEnabled || settings.grokUsageEnabled
+        let shouldRun = settings.claudeUsageEnabled
+            || settings.codexUsageEnabled
+            || settings.grokUsageEnabled
+            || settings.antigravityUsageEnabled
         guard shouldRun else {
             timer?.invalidate()
             timer = nil
@@ -246,6 +256,7 @@ final class UsageStore {
             _ = settings.claudeUsageEnabled
             _ = settings.codexUsageEnabled
             _ = settings.grokUsageEnabled
+            _ = settings.antigravityUsageEnabled
         } onChange: { [weak self] in
             Task { @MainActor [weak self] in
                 self?.applyEnabledState()
@@ -261,6 +272,7 @@ final class UsageStore {
         case .claude: return claude
         case .codex: return codex
         case .grok: return grok
+        case .antigravity: return antigravity
         }
     }
 
@@ -269,6 +281,7 @@ final class UsageStore {
         case .claude: claude = state
         case .codex: codex = state
         case .grok: grok = state
+        case .antigravity: antigravity = state
         }
     }
 
@@ -277,6 +290,7 @@ final class UsageStore {
         case .claude: return claudeProvider
         case .codex: return codexProvider
         case .grok: return grokProvider
+        case .antigravity: return antigravityProvider
         }
     }
 
@@ -285,6 +299,7 @@ final class UsageStore {
         case .claude: return settings.claudeUsageEnabled
         case .codex: return settings.codexUsageEnabled
         case .grok: return settings.grokUsageEnabled
+        case .antigravity: return settings.antigravityUsageEnabled
         }
     }
 }
@@ -310,17 +325,20 @@ extension UsageStore {
     static func previewStore(
         claude: ProviderUsageState = .disabled,
         codex: ProviderUsageState = .disabled,
-        grok: ProviderUsageState = .disabled
+        grok: ProviderUsageState = .disabled,
+        antigravity: ProviderUsageState = .disabled
     ) -> UsageStore {
         let store = UsageStore(
             settings: AppSettings(),
             claudeProvider: PreviewNoOpUsageProvider(),
             codexProvider: PreviewNoOpUsageProvider(),
-            grokProvider: PreviewNoOpUsageProvider()
+            grokProvider: PreviewNoOpUsageProvider(),
+            antigravityProvider: PreviewNoOpUsageProvider()
         )
         store.claude = claude
         store.codex = codex
         store.grok = grok
+        store.antigravity = antigravity
         return store
     }
 }

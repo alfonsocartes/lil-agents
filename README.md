@@ -1,16 +1,16 @@
 <p align="center">
-  <img src="assets/lil-agents-icon.png" alt="lil agents — live status overlay for Claude Code, Codex CLI, and Grok CLI sessions" width="128" />
+  <img src="assets/lil-agents-icon.png" alt="lil agents — live status overlay for Claude Code, Codex CLI, Grok CLI, and Antigravity CLI sessions" width="128" />
 </p>
 
 <h1 align="center">lil agents · lil usage</h1>
 
-<p align="center">A live status overlay for Claude Code, Codex CLI &amp; Grok CLI sessions on macOS, plus Home Screen widgets for weekly usage on iPhone.</p>
+<p align="center">A live status overlay for Claude Code, Codex CLI, Grok CLI &amp; Antigravity CLI sessions on macOS, plus Home Screen widgets for usage on iPhone.</p>
 
 ---
 
-**Stop alt-tabbing to check if your AI coding agent is done.** `lil agents` is a tiny, native macOS menu-bar app that shows the live status of every [Claude Code](https://docs.anthropic.com/en/docs/claude-code), [OpenAI Codex CLI](https://developers.openai.com/codex/), and [Grok CLI](https://x.ai) session in an always-on-top overlay — working, idle, or waiting for you — and lets you jump straight to the terminal pane that needs attention.
+**Stop alt-tabbing to check if your AI coding agent is done.** `lil agents` is a tiny, native macOS menu-bar app that shows the live status of every [Claude Code](https://docs.anthropic.com/en/docs/claude-code), [OpenAI Codex CLI](https://developers.openai.com/codex/), [Grok CLI](https://x.ai), and **Antigravity CLI** session in an always-on-top overlay — working, idle, or waiting for you — and lets you jump straight to the terminal pane that needs attention.
 
-**lil usage** is the iPhone companion in the same repo: a host app and Home Screen widgets for Claude, Codex, and Grok weekly usage. Sign in on the phone, or optionally copy CLI tokens from the Mac.
+**lil usage** is the iPhone companion in the same repo: a host app and Home Screen widgets for Claude, Codex, Grok, and Antigravity usage. Sign in on the phone, or optionally copy CLI tokens from the Mac.
 
 > Built for developers running **multiple AI agents in parallel** across terminal tabs and windows. One glance tells you which session is blocked on a permission prompt, which finished its turn, and which is still crunching.
 
@@ -59,17 +59,17 @@ Click any session and it **jumps to the exact terminal pane that owns it** — a
 
 ### Features
 
-- **Real-time agent monitoring** — tracks Claude Code, Codex CLI, and Grok CLI sessions as they start, work, prompt, and finish.
+- **Real-time agent monitoring** — tracks Claude Code, Codex CLI, Grok CLI, and Antigravity CLI sessions as they start, work, prompt, and finish.
 - **Automatic session cleanup** — removes a session when its CLI process exits (including terminal tab, pane, or window closure) and replaces the old row when `/clear`, `/new`, or another in-process reset starts a new lifecycle. A detached tmux session stays visible while its agent is still alive.
 - **Floating overlay** — a compact, translucent, always-on-top list of live sessions; hover a row to reveal which agent owns it. Toggle it anywhere with a global hotkey (**⌥⌘J**).
 - **Menu bar status icon** — the menu-bar glyph changes color to reflect the most attention-worthy session (red → yellow → green), so you know the state without even opening the overlay. When usage tracking is on, weekly percent for each enabled provider sits next to it.
-- **Opt-in usage gauges** — Settings toggles for Claude, Codex, and Grok. Off by default. The overlay and menu-bar icon show Claude's **5-hour** window and Codex/Grok **weekly**; the dropdown also lists Claude's weekly window. Grok's weekly number is the same limit as `/usage` in the TUI.
+- **Opt-in usage gauges** — Settings toggles for Claude, Codex, Grok, and Antigravity. Off by default. The overlay and menu-bar icon show Claude's and Antigravity's **5-hour** window and Codex/Grok **weekly**; the dropdown also lists Claude's and Antigravity's weekly Gemini window. Grok's weekly number is the same limit as `/usage` in the TUI.
 - **Send tokens to iPhone** — optional. Settings → **Send tokens to iPhone** copies those same CLI sign-ins into iCloud Keychain so **lil usage** on your iPhone can use them. Same Apple ID, iCloud Keychain on, on this Mac and the phone. Can take a minute. Off by default. The iPhone app still works without this — tap Sign in there.
 - **One-click jump to terminal** — click a session (in the overlay or the menu) to focus the exact pane that owns it. Precise focus for **iTerm2, Terminal.app, WezTerm, and tmux** (matched by controlling TTY / pane id); **Ghostty** gets precise split focus too via its AppleScript API (working-directory match on 1.3.0+, exact TTY match on 1.4.0+/tip), falling back to bringing the app forward on older builds.
 - **Notification Center alerts** — optionally get a banner (and sound) the instant a session goes **🔴 needs-approval** or **🟡 finished-its-turn**. Fires once per transition; tap the alert to jump straight to that pane. Fully configurable in **Settings** (which states, sound, on/off).
 - **Project-aware labels** — each session is labeled by its working-directory name, so you can tell your repos apart at a glance.
 - **Stay awake (lid closed)** — an optional toggle keeps your Mac awake with the lid shut, so long agent runs don't get suspended mid-task.
-- **Optional session tracking** — on by default. Settings → **Track sessions** installs the CLI hooks and shows the overlay and session list. Off uninstalls those hooks, hides the overlay, and leaves usage in the menu bar. Set `LILAGENTS_NO_INSTALL=1` to skip hook file mutation (the old `AGENTDECK_NO_INSTALL` is still honoured). Claude/Codex configs are merged in place; invalid JSON is left untouched, and the file is not rewritten if our entries are already correct. Grok's hook file is fully owned.
+- **Optional session tracking** — on by default. Settings → **Track sessions** installs the CLI hooks and shows the overlay and session list. Off uninstalls those hooks, hides the overlay, and leaves usage in the menu bar. Set `LILAGENTS_NO_INSTALL=1` to skip hook file mutation (the old `AGENTDECK_NO_INSTALL` is still honoured). Claude, Codex, and Antigravity configs are merged in place; invalid JSON is left untouched, and the file is not rewritten if our entries are already correct. Grok's hook file is fully owned.
 - **Private by design** — everything is local. Events are sent over **loopback only** (`127.0.0.1:54173`), never your LAN, never the internet.
 - **Native & lightweight** — pure Swift 6, SwiftUI + AppKit, no Electron, no bundled runtime. Dock-less and unobtrusive (`LSUIElement`).
 
@@ -80,13 +80,14 @@ Click any session and it **jumps to the exact terminal pane that owns it** — a
 - **Claude Code** → `~/.claude/settings.json`
 - **Codex CLI** → `~/.codex/hooks.json`
 - **Grok CLI** → `~/.grok/hooks/lilagents.json`
+- **Antigravity CLI** → `~/.gemini/config/hooks.json` (under the `"lilagents"` hook key)
 
-On each lifecycle event — `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `Notification`, `Stop`, `SubagentStop`, and `SessionEnd` for Claude Code; `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PermissionRequest`, `Stop`, and `SessionEnd` for Codex CLI; `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `Notification`, `Stop`, `StopFailure`, `StopCancelled`, `SubagentStop`, and `SessionEnd` for Grok CLI — a tiny generated forwarder script reads the hook's JSON, tags it with the terminal's TTY and owning CLI PID, and `POST`s it to the app's local listener. The app maps those events to a coarse status (`working` / `idle` / `waitingApproval`) and updates the overlay and menu-bar icon instantly. It fingerprints and watches the owning process so abrupt terminal closure still ends the right session without being confused by macOS reusing a PID.
+On each lifecycle event — `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `Notification`, `Stop`, `SubagentStop`, and `SessionEnd` for Claude Code; `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PermissionRequest`, `Stop`, and `SessionEnd` for Codex CLI; `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `Notification`, `Stop`, `StopFailure`, `StopCancelled`, `SubagentStop`, and `SessionEnd` for Grok CLI; `SessionStart`, `PreInvocation`, `PreToolUse`, and `Stop` for Antigravity CLI — a tiny generated forwarder script reads the hook's JSON, tags it with the terminal's TTY and owning CLI PID, and `POST`s it to the app's local listener. The app maps those events to a coarse status (`working` / `idle` / `waitingApproval`) and updates the overlay and menu-bar icon instantly. It fingerprints and watches the owning process so abrupt terminal closure still ends the right session without being confused by macOS reusing a PID.
 
 The forwarder attributes each event to the CLI process that actually owns it — the nearest ancestor whose command name is the tool, or, for interpreter-backed installs where that name is the runtime rather than the script, the nearest `node`/`bun`/`deno` — and reads the TTY from that process alone. Agents increasingly spawn other agents, and a nested headless run (`codex exec`, `claude -p`, grok headless, CI) has no pane of its own; it is reported as headless and stays out of the overlay rather than borrowing the parent agent's pane and PID. Turn on **Settings → Sessions → Show background agents** if you want them listed anyway — useful when an agent you *are* waiting on runs outside a terminal, such as an editor-hosted session. If the owner can't be identified at all, the event carries a TTY for the jump feature but claims no PID — an unsubstantiated ownership claim would hand one session's row to another.
 
 ```
-Claude Code / Codex CLI / Grok CLI
+Claude Code / Codex CLI / Grok CLI / Antigravity CLI
         │  (lifecycle hook fires)
         ▼
  forward-event.sh  ──POST──▶  127.0.0.1:54173/event  ──▶  lil agents overlay + menu bar
@@ -102,7 +103,7 @@ Grok's `~/.grok/hooks/lilagents.json` is fully owned (a pre-rename `agentdeck.js
 - **macOS 26 or later**
 - **Swift 6.2 toolchain** (Xcode 26+) to build from source
 - A supported terminal for click-to-jump — **[iTerm2](https://iterm2.com/)**, **Terminal.app**, **[WezTerm](https://wezterm.org/)**, or **[tmux](https://github.com/tmux/tmux)** for precise pane focus (**[Ghostty](https://ghostty.org/)** 1.3.0+ also gets precise split focus via its AppleScript API; older Ghostty falls back to app-activate). Sessions are still *tracked* in any terminal — this only affects jump-to-pane.
-- **[Claude Code](https://docs.anthropic.com/en/docs/claude-code)**, **[Codex CLI](https://developers.openai.com/codex/)**, and/or **[Grok CLI](https://x.ai)** installed — whichever agents you want to monitor
+- **[Claude Code](https://docs.anthropic.com/en/docs/claude-code)**, **[Codex CLI](https://developers.openai.com/codex/)**, **[Grok CLI](https://x.ai)**, and/or **Antigravity CLI** installed — whichever agents you want to monitor
 
 ### Download & Install
 
@@ -131,7 +132,7 @@ To check manually: menu bar → **Check for Updates…**
 | Configure notifications | Menu bar → **Settings…** (**⌘,**) |
 | Launch at login | Settings → **Launch at login** |
 | Track sessions | Settings → **Track sessions** (on by default; off uninstalls hooks and hides the overlay) |
-| Show weekly usage | Settings → **AI usage** (Claude / Codex / Grok, off by default) |
+| Show weekly usage | Settings → **AI usage** (Claude / Codex / Grok / Antigravity, off by default) |
 | Send tokens to iPhone | Settings → **Send tokens to iPhone** (off by default) |
 | Keep Mac awake with lid closed | Menu bar → **Stay awake (lid closed)** |
 | Quit | Menu bar → **Quit lil agents** (**⌘Q**) |
@@ -146,16 +147,16 @@ Status at a glance:
 
 ## lil usage
 
-`lil usage` is an iPhone app plus Home Screen widgets for **Claude**, **Codex**, and **Grok** weekly usage. Claude also shows its 5-hour window. Same repo as `lil agents`; it is not a Mac extra.
+`lil usage` is an iPhone app plus Home Screen widgets for **Claude**, **Codex**, **Grok**, and **Antigravity** usage. Claude and Antigravity show both 5-hour and weekly windows (Gemini usage for Antigravity); Codex and Grok show weekly usage. Same repo as `lil agents`; it is not a Mac extra.
 
-Sign in on the phone — Safari for Claude, device-code for Codex and Grok. Tokens live in the app's Keychain.
+Sign in on the phone — Safari for Claude and Antigravity (or paste an Antigravity token), device-code for Codex and Grok. Tokens live in the app's Keychain.
 
 Optional: on the Mac, Settings → **Send tokens to iPhone** copies the CLI sign-ins into iCloud Keychain. Same Apple ID, iCloud Keychain on, on this Mac and the phone. Can take a minute. The iPhone app works without this.
 
 ### Widgets
 
-- **Stack** — every signed-in provider.
-- **Provider** — one provider. Touch and hold the widget, tap **Edit Widget**, and pick Claude, Codex, or Grok.
+- **Stack** — every signed-in provider (Medium and Large).
+- **Provider** — one provider. Touch and hold the widget, tap **Edit Widget**, and pick Claude, Codex, Grok, or Antigravity.
 
 Add them: touch and hold the Home Screen → **Edit** → **Add Widget** → search **lil usage**.
 
@@ -165,15 +166,17 @@ Not on the App Store yet. Source-build only.
 
 Open `iOS/LilUsage.xcodeproj` in Xcode 26+ (iOS 18+). If you change targets, regenerate the project with [XcodeGen](https://github.com/yonaskolb/XcodeGen) from `iOS/project.yml`.
 
+Optional: to enable in-app Google sign-in and background token refresh for Antigravity on iOS, copy `iOS/Secrets.xcconfig.example` to `iOS/Secrets.xcconfig` (gitignored) and set `ANTIGRAVITY_OAUTH_CLIENT_SECRET`. Without it, Antigravity still works via Mac token handoff or pasting a token.
+
 Forkers must set their own `DEVELOPMENT_TEAM` (currently `S74M2P6469` in `iOS/project.yml` and `iOS/LilUsage.xcodeproj/project.pbxproj`). App Group `group.com.wandity.lilagents` and the Keychain access group (`$(AppIdentifierPrefix)group.com.wandity.lilagents`) must stay in lockstep across the app and the widget.
 
 ## Privacy & security
 
 - **Loopback only.** Session events stay on `127.0.0.1:54173`. The listener is never exposed to the network.
 - **No product telemetry.** There is no analytics, no account, no cloud of ours.
-- **Usage is opt-in.** Session tracking never leaves the machine. On the Mac, **Settings → AI usage** reads that CLI's local sign-in and asks Anthropic, OpenAI, or xAI for your current usage. Off by default. On the iPhone, usage uses tokens from **Sign in** on the phone or from the Mac's iCloud Keychain share.
+- **Usage is opt-in.** Session tracking never leaves the machine. On the Mac, **Settings → AI usage** reads that CLI's local sign-in and asks Anthropic, OpenAI, xAI, or Google for your current usage. Off by default. On the iPhone, usage uses tokens from **Sign in** on the phone or from the Mac's iCloud Keychain share.
 - **Tokens stay in Keychain.** iCloud Keychain share is an explicit Mac toggle (**Settings → Send tokens to iPhone**), off by default.
-- **Non-destructive config edits.** Claude/Codex configs are merged in place (invalid JSON is left untouched; already-correct entries are not rewritten). Turning **Track sessions** off, or using Settings → Uninstall, removes only what `lil agents` added (`~/.grok/hooks/lilagents.json` is deleted whole because that file is ours).
+- **Non-destructive config edits.** Claude, Codex, and Antigravity configs are merged in place (invalid JSON is left untouched; already-correct entries are not rewritten). Turning **Track sessions** off, or using Settings → Uninstall, removes only what `lil agents` added (`~/.grok/hooks/lilagents.json` is deleted whole because that file is ours).
 
 ## Install & build
 
@@ -200,7 +203,7 @@ Run the test suite with:
 swift test
 ```
 
-On launch, hooks install automatically while **Settings → Track sessions** is on (the default; idempotent; set `LILAGENTS_NO_INSTALL=1` to skip — `AGENTDECK_NO_INSTALL` still works). Turning that switch off uninstalls the hooks. Start (or restart) a Claude Code, Codex, or Grok session — it should appear in the overlay immediately.
+On launch, hooks install automatically while **Settings → Track sessions** is on (the default; idempotent; set `LILAGENTS_NO_INSTALL=1` to skip — `AGENTDECK_NO_INSTALL` still works). Turning that switch off uninstalls the hooks. Start (or restart) a Claude Code, Codex, Grok, or Antigravity session — it should appear in the overlay immediately.
 
 > **First-run permissions:** macOS will show a one-time **Automation** prompt so the app can control your terminal when you jump to a pane. Local source builds are ad-hoc code-signed (release downloads are Developer ID signed and notarized), which is enough for this grant to persist across launches.
 
@@ -218,7 +221,7 @@ Menu bar → **Settings…** (**⌘,**) → **Uninstall lil agents…**
 
 This removes everything `lil agents` added to your system:
 
-- Its hook entries from `~/.claude/settings.json` and `~/.codex/hooks.json` (existing entries from other tools are left untouched), and `~/.grok/hooks/lilagents.json`
+- Its hook entries from `~/.claude/settings.json`, `~/.codex/hooks.json`, and `~/.gemini/config/hooks.json` (existing entries from other tools are left untouched), and `~/.grok/hooks/lilagents.json`
 - The generated forwarder scripts
 - The launch-at-login item, if it was enabled
 - The **stay awake (lid closed)** `sudoers` rule, if it was ever enabled
@@ -264,4 +267,4 @@ Released under the [MIT License](LICENSE). © 2026 Wandity Ltd.
 
 ---
 
-<sub>**Keywords:** Claude Code monitor · Codex CLI status · Grok CLI status · Grok usage · Claude usage · Codex usage · iOS usage widgets · Home Screen widgets · AI coding agent dashboard · macOS menu bar app · terminal session overlay · parallel AI agents · iTerm2 jump-to-pane · Claude Code hooks · Codex hooks · Grok hooks · agent session tracker · SwiftUI menu bar app.</sub>
+<sub>**Keywords:** Claude Code monitor · Codex CLI status · Grok CLI status · Antigravity CLI status · Grok usage · Claude usage · Codex usage · Antigravity usage · iOS usage widgets · Home Screen widgets · AI coding agent dashboard · macOS menu bar app · terminal session overlay · parallel AI agents · iTerm2 jump-to-pane · Claude Code hooks · Codex hooks · Grok hooks · Antigravity hooks · agent session tracker · SwiftUI menu bar app.</sub>

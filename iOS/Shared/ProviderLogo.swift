@@ -30,6 +30,7 @@ struct ProviderLogo: View {
         case .claude: "sparkles"
         case .grok: "hare"
         case .codex: "chevron.left.forwardslash.chevron.right"
+        case .antigravity: "sparkle"
         }
     }
 

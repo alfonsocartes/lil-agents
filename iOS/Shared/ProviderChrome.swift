@@ -7,6 +7,7 @@ enum ProviderChrome {
         case .claude: "Claude"
         case .grok: "Grok"
         case .codex: "Codex"
+        case .antigravity: "Antigravity"
         }
     }
 
@@ -15,19 +16,20 @@ enum ProviderChrome {
         case .claude: "LogoClaude"
         case .grok: "LogoGrok"
         case .codex: "LogoCodex"
+        case .antigravity: "LogoAntigravity"
         }
     }
 
     static func windowLabels(_ kind: ProviderKind) -> [String] {
         switch kind {
-        case .claude: ["5h", "week"]
+        case .claude, .antigravity: ["5h", "week"]
         case .grok, .codex: ["week"]
         }
     }
 
     static func window(kind: ProviderKind, label: String, usage: ProviderUsage?) -> UsageWindow? {
         switch (kind, label) {
-        case (.claude, "5h"): usage?.session
+        case (.claude, "5h"), (.antigravity, "5h"): usage?.session
         case (_, "week"): usage?.weekly
         default: nil
         }
@@ -51,6 +53,7 @@ extension UsageSnapshot {
         case .claude: claude
         case .grok: grok
         case .codex: codex
+        case .antigravity: antigravity
         }
     }
 }

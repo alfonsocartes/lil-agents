@@ -69,8 +69,8 @@ struct StackTimelineProvider: TimelineProvider {
     func placeholder(in context: Context) -> StackEntry {
         StackEntry(
             date: Date(),
-            snapshot: UsageSnapshot(claude: .preview, grok: .preview, codex: .preview),
-            settings: UsageSettings(claudeEnabled: true, grokEnabled: true, codexEnabled: true)
+            snapshot: UsageSnapshot(claude: .preview, grok: .preview, codex: .preview, antigravity: .preview),
+            settings: UsageSettings(claudeEnabled: true, grokEnabled: true, codexEnabled: true, antigravityEnabled: true)
         )
     }
 

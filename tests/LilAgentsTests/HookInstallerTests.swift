@@ -1407,4 +1407,290 @@ import Testing
             #expect(LilAgents.loadOrCreateToken() == "legacy-token")
         }
     }
+
+    // MARK: - Antigravity CLI (~/.gemini/config/hooks.json)
+
+    private func antigravityHooksURL(_ home: URL) -> URL {
+        home.appendingPathComponent(".gemini/config/hooks.json")
+    }
+
+    private func seedAntigravity(_ home: URL, _ root: [String: Any]) {
+        let url = antigravityHooksURL(home)
+        try! FileManager.default.createDirectory(
+            at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let data = try! JSONSerialization.data(withJSONObject: root)
+        try! data.write(to: url)
+    }
+
+    @Test func installAntigravityCreatesConfigAndPreservesSiblingKeys() throws {
+        try withTempHome { home in
+            seedAntigravity(home, [
+                "orca-status": [
+                    "SessionStart": [["type": "command", "command": "/usr/local/bin/orca-hook"]]
+                ]
+            ])
+
+            try HookInstaller.install(port: LilAgents.port)
+
+            #expect(HookInstaller.status().antigravity)
+
+            let data = try Data(contentsOf: antigravityHooksURL(home))
+            let root = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+
+            let sibling = try #require(root["orca-status"] as? [String: Any])
+            let siblingEntries = try #require(sibling["SessionStart"] as? [[String: Any]])
+            #expect(siblingEntries.first?["command"] as? String == "/usr/local/bin/orca-hook")
+
+            let lilagents = try #require(root["lilagents"] as? [String: Any])
+            for event in ["SessionStart", "PreInvocation", "Stop"] {
+                let handlers = try #require(lilagents[event] as? [[String: Any]])
+                #expect(handlers.count == 1)
+                #expect(handlers[0]["type"] as? String == "command")
+                #expect(handlers[0]["command"] as? String == "'\(scriptPath)' antigravity \(event)")
+                #expect(handlers[0]["timeout"] as? Int == 10)
+            }
+
+            let preToolGroups = try #require(lilagents["PreToolUse"] as? [[String: Any]])
+            #expect(preToolGroups.count == 1)
+            #expect(preToolGroups[0]["matcher"] as? String == "*")
+            let preToolHooks = try #require(preToolGroups[0]["hooks"] as? [[String: Any]])
+            #expect(preToolHooks.count == 1)
+            #expect(preToolHooks[0]["type"] as? String == "command")
+            #expect(preToolHooks[0]["command"] as? String == "'\(scriptPath)' antigravity PreToolUse")
+            #expect(preToolHooks[0]["timeout"] as? Int == 10)
+        }
+    }
+
+    @Test func installAntigravityIsIdempotentAndDoesNotRewriteWhenUnchanged() throws {
+        try withTempHome { home in
+            seedAntigravity(home, [
+                "orca-status": ["Stop": [["type": "command", "command": "echo ok"]]],
+                "lilagents": [
+                    "SessionStart": [[
+                        "type": "command",
+                        "command": "'\(scriptPath)' antigravity SessionStart",
+                        "timeout": 10,
+                    ]],
+                    "PreInvocation": [[
+                        "type": "command",
+                        "command": "'\(scriptPath)' antigravity PreInvocation",
+                        "timeout": 10,
+                    ]],
+                    "Stop": [[
+                        "type": "command",
+                        "command": "'\(scriptPath)' antigravity Stop",
+                        "timeout": 10,
+                    ]],
+                    "PreToolUse": [[
+                        "matcher": "*",
+                        "hooks": [[
+                            "type": "command",
+                            "command": "'\(scriptPath)' antigravity PreToolUse",
+                            "timeout": 10,
+                        ]],
+                    ]],
+                ],
+            ])
+            // Non-pretty-printed bytes: a rewrite would reformat with .prettyPrinted.
+            let before = try Data(contentsOf: antigravityHooksURL(home))
+
+            try HookInstaller.install(port: LilAgents.port)
+
+            let after = try Data(contentsOf: antigravityHooksURL(home))
+            #expect(after == before)
+        }
+    }
+
+    @Test func installAntigravityThrowsUnreadableConfigOnInvalidJSON() throws {
+        try withTempHome { home in
+            let url = antigravityHooksURL(home)
+            try FileManager.default.createDirectory(
+                at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            let garbage = Data("{ not valid json".utf8)
+            try garbage.write(to: url)
+
+            do {
+                try HookInstaller.install(port: LilAgents.port)
+                Issue.record("expected HookInstaller.Error.unreadableConfig")
+            } catch let error as HookInstaller.Error {
+                #expect(error == .unreadableConfig(url))
+            }
+
+            #expect(try Data(contentsOf: url) == garbage)
+        }
+    }
+
+    @Test func uninstallAntigravityRemovesOnlyLilAgentsAndKeepsSiblingKeys() throws {
+        try withTempHome { home in
+            seedAntigravity(home, [
+                "orca-status": ["Stop": [["type": "command", "command": "echo keep"]]],
+            ])
+
+            try HookInstaller.install(port: LilAgents.port)
+            #expect(HookInstaller.status().antigravity)
+
+            try HookInstaller.uninstall()
+            #expect(!HookInstaller.status().antigravity)
+
+            let data = try Data(contentsOf: antigravityHooksURL(home))
+            let root = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            #expect(root["lilagents"] == nil)
+            let sibling = try #require(root["orca-status"] as? [String: Any])
+            let entries = try #require(sibling["Stop"] as? [[String: Any]])
+            #expect(entries.first?["command"] as? String == "echo keep")
+        }
+    }
+
+    @Test func forwarderEmitsProtojsonForAntigravityAndMatchesAgyOwner() throws {
+        let tree: [Int32: FakeProcess] = [
+            ProcessInfo.processInfo.processIdentifier:
+                FakeProcess(comm: "sh", ppid: 9701, tty: "??"),
+            9701: FakeProcess(comm: "/Users/dev/.local/bin/agy", ppid: 1, tty: "ttys009"),
+        ]
+
+        try withTempHome { _ in
+            try HookInstaller.install(port: LilAgents.port)
+
+            let expectedStdout: [(String, String)] = [
+                ("SessionStart", "{}\n"),
+                ("PreInvocation", "{}\n"),
+                ("Stop", "{\"decision\":\"\"}\n"),
+                ("PreToolUse", ""),
+            ]
+
+            for (event, wantStdout) in expectedStdout {
+                let dir = makeTempDir()
+                defer { cleanup(dir) }
+
+                let table = dir.appendingPathComponent("tree")
+                let rows = tree.map { "\($0.key):\($0.value.comm):\($0.value.ppid):\($0.value.tty)" }
+                try rows.joined(separator: "\n").write(to: table, atomically: true, encoding: .utf8)
+
+                let capture = dir.appendingPathComponent("posted.json")
+                let bin = dir.appendingPathComponent("bin", isDirectory: true)
+                try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
+
+                let psStub = """
+                #!/bin/bash
+                field=""; pid=""
+                while [ $# -gt 0 ]; do
+                  case "$1" in
+                    -o) field="${2%=}"; shift 2 ;;
+                    -p) pid="$2"; shift 2 ;;
+                    *)  shift ;;
+                  esac
+                done
+                row="$(grep "^$pid:" "$FAKE_PS_TREE" 2>/dev/null | head -1)"
+                [ -z "$row" ] && exit 1
+                IFS=':' read -r _ comm ppid tty <<< "$row"
+                case "$field" in
+                  comm) printf '%s\\n' "$comm" ;;
+                  ppid) printf '%s\\n' "$ppid" ;;
+                  tty)  printf '%s\\n' "$tty" ;;
+                esac
+                """
+                let curlStub = """
+                #!/bin/bash
+                body=""
+                while [ $# -gt 0 ]; do
+                  case "$1" in
+                    --data-binary|--data)
+                      src="${2:-}"; shift 2
+                      if [ "$src" = "@-" ] || [ "$src" = "-" ]; then
+                        body="$(cat)"
+                      else
+                        body="$src"
+                      fi
+                      ;;
+                    *) shift ;;
+                  esac
+                done
+                printf '%s' "$body" > "$FAKE_CURL_CAPTURE"
+                """
+                for (name, source) in [("ps", psStub), ("curl", curlStub)] {
+                    let url = bin.appendingPathComponent(name)
+                    try source.write(to: url, atomically: true, encoding: .utf8)
+                    try FileManager.default.setAttributes(
+                        [.posixPermissions: 0o755], ofItemAtPath: url.path)
+                }
+
+                let process = Process()
+                process.executableURL = URL(fileURLWithPath: "/bin/bash")
+                process.arguments = [scriptPath, "antigravity", event]
+                var env = ProcessInfo.processInfo.environment
+                env["PATH"] = "\(bin.path):\(env["PATH"] ?? "/usr/bin:/bin")"
+                env["FAKE_PS_TREE"] = table.path
+                env["FAKE_CURL_CAPTURE"] = capture.path
+                for key in ["TMUX", "TMUX_PANE", "TERM_PROGRAM", "WEZTERM_PANE", "GHOSTTY_RESOURCES_DIR", "GROK_HOOK_EVENT"] {
+                    env.removeValue(forKey: key)
+                }
+                process.environment = env
+
+                let stdinPipe = Pipe()
+                let stdoutPipe = Pipe()
+                let stderrPipe = Pipe()
+                process.standardInput = stdinPipe
+                process.standardOutput = stdoutPipe
+                process.standardError = stderrPipe
+                try process.run()
+                defer { if process.isRunning { process.terminate() } }
+
+                let payload = try JSONSerialization.data(withJSONObject: [
+                    "conversationId": "conv-1",
+                    "workspacePaths": ["/tmp/proj"],
+                ])
+                try stdinPipe.fileHandleForWriting.write(payload)
+                try stdinPipe.fileHandleForWriting.close()
+
+                let outData = try stdoutPipe.fileHandleForReading.readToEnd() ?? Data()
+                _ = try stderrPipe.fileHandleForReading.readToEnd() ?? Data()
+                process.waitUntilExit()
+
+                #expect(process.terminationStatus == 0)
+                #expect(String(data: outData, encoding: .utf8) == wantStdout)
+
+                let postedData = try Data(contentsOf: capture)
+                let posted = try #require(JSONSerialization.jsonObject(with: postedData) as? [String: Any])
+                #expect(posted["tool"] as? String == "antigravity")
+                #expect(posted["event"] as? String == event)
+                #expect(posted["session_id"] as? String == "conv-1")
+                #expect(posted["cwd"] as? String == "/tmp/proj")
+                #expect(posted["agent_pid"] as? Int == 9701)
+                #expect(posted["tty"] as? String == "/dev/ttys009")
+            }
+        }
+    }
+
+    @Test func mergerMapsAntigravityCamelCaseFieldsWithoutOverwritingSnakeCase() throws {
+        try withTempHome { _ in
+            try HookInstaller.install(port: LilAgents.port)
+
+            let mapped = try runGeneratedMerger(
+                input: [
+                    "conversationId": "conv-42",
+                    "workspacePaths": ["/Users/dev/app", "/Users/dev/other"],
+                    "terminationReason": "completed",
+                ],
+                discoveredPID: nil
+            )
+            #expect(mapped["session_id"] as? String == "conv-42")
+            #expect(mapped["cwd"] as? String == "/Users/dev/app")
+            #expect(mapped["reason"] as? String == "completed")
+
+            let preserved = try runGeneratedMerger(
+                input: [
+                    "session_id": "explicit-id",
+                    "conversationId": "conv-ignored",
+                    "cwd": "/explicit/path",
+                    "workspacePaths": ["/ignored/path"],
+                    "reason": "explicit-reason",
+                    "terminationReason": "ignored-reason",
+                ],
+                discoveredPID: nil
+            )
+            #expect(preserved["session_id"] as? String == "explicit-id")
+            #expect(preserved["cwd"] as? String == "/explicit/path")
+            #expect(preserved["reason"] as? String == "explicit-reason")
+        }
+    }
 }

@@ -4,15 +4,34 @@ public struct UsageSnapshot: Codable, Equatable, Sendable {
     public var claude: ProviderSnapshot
     public var grok: ProviderSnapshot
     public var codex: ProviderSnapshot
+    public var antigravity: ProviderSnapshot
 
-    public init(claude: ProviderSnapshot, grok: ProviderSnapshot, codex: ProviderSnapshot) {
+    private enum CodingKeys: String, CodingKey {
+        case claude, grok, codex, antigravity
+    }
+
+    public init(
+        claude: ProviderSnapshot,
+        grok: ProviderSnapshot,
+        codex: ProviderSnapshot,
+        antigravity: ProviderSnapshot = .empty
+    ) {
         self.claude = claude
         self.grok = grok
         self.codex = codex
+        self.antigravity = antigravity
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.claude = try container.decodeIfPresent(ProviderSnapshot.self, forKey: .claude) ?? .empty
+        self.grok = try container.decodeIfPresent(ProviderSnapshot.self, forKey: .grok) ?? .empty
+        self.codex = try container.decodeIfPresent(ProviderSnapshot.self, forKey: .codex) ?? .empty
+        self.antigravity = try container.decodeIfPresent(ProviderSnapshot.self, forKey: .antigravity) ?? .empty
     }
 
     public static var empty: UsageSnapshot {
-        UsageSnapshot(claude: .empty, grok: .empty, codex: .empty)
+        UsageSnapshot(claude: .empty, grok: .empty, codex: .empty, antigravity: .empty)
     }
 }
 

@@ -24,7 +24,7 @@ struct UsageMenuSection: View {
     let usage: UsageStore
 
     var body: some View {
-        if usage.claude == .disabled && usage.codex == .disabled && usage.grok == .disabled {
+        if usage.claude == .disabled && usage.codex == .disabled && usage.grok == .disabled && usage.antigravity == .disabled {
             EmptyView()
         } else {
             VStack(alignment: .leading, spacing: 2) {
@@ -36,6 +36,9 @@ struct UsageMenuSection: View {
                 }
                 if usage.grok != .disabled {
                     row(tool: .grok, title: "Grok", state: usage.grok, provider: .grok)
+                }
+                if usage.antigravity != .disabled {
+                    row(tool: .antigravity, title: "Antigravity", state: usage.antigravity, provider: .antigravity)
                 }
 
                 Divider()
@@ -119,6 +122,9 @@ struct UsageMenuSection: View {
                 windowLine(label: "week", window: state.usage?.weekly, now: now)
             case .grok:
                 windowLine(label: "week", window: state.usage?.weekly, now: now)
+            case .antigravity:
+                windowLine(label: "5h", window: state.usage?.session, now: now)
+                windowLine(label: "week", window: state.usage?.weekly, now: now)
             }
         }
     }
@@ -166,6 +172,7 @@ struct UsageMenuSection: View {
         case claude
         case codex
         case grok
+        case antigravity
     }
 
     /// v1 is strictly read-only (see the feature plan) — every error state
@@ -178,6 +185,7 @@ struct UsageMenuSection: View {
         case .claude: cli = "claude"
         case .codex: cli = "codex"
         case .grok: cli = "grok"
+        case .antigravity: cli = "agy"
         }
         switch error {
         case .credentialsMissing:

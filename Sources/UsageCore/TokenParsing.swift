@@ -64,6 +64,20 @@ public enum TokenParsing {
         return trimmed
     }
 
+    public static func antigravity(_ raw: String) throws -> AntigravityCredentials {
+        let trimmed = try tokenShape(raw)
+        if trimmed.hasPrefix("{") {
+            do {
+                return try decodeAntigravityJSON(Data(trimmed.utf8))
+            } catch let error as UsageFetchError {
+                throw error
+            } catch {
+                throw UsageFetchError.credentialsMissing
+            }
+        }
+        return AntigravityCredentials(accessToken: trimmed, expiresAt: nil)
+    }
+
     /// Bare tokens are a single word. Shell commands (`security find-…`,
     /// `cat ~/.grok/auth.json`) have spaces and are not tokens.
     private static func tokenShape(_ raw: String) throws -> String {
@@ -201,5 +215,35 @@ public enum TokenParsing {
             (a.expiresAt ?? .distantFuture) < (b.expiresAt ?? .distantFuture)
         }!
         return chosen.key
+    }
+
+    // MARK: - Antigravity CLI `antigravity-oauth-token`
+
+    private struct AntigravityTokenFields: Decodable {
+        var accessToken: String?
+        var expiry: String?
+        var expiresAt: String?
+    }
+
+    private struct AntigravityTokenFile: Decodable {
+        var token: AntigravityTokenFields?
+        var accessToken: String?
+        var expiry: String?
+        var expiresAt: String?
+    }
+
+    private static func decodeAntigravityJSON(_ data: Data) throws -> AntigravityCredentials {
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let file = try decoder.decode(AntigravityTokenFile.self, from: data)
+        let accessToken = file.token?.accessToken ?? file.accessToken
+        guard let accessToken, !accessToken.isEmpty else {
+            throw UsageFetchError.credentialsMissing
+        }
+        let expiryString = file.token?.expiry ?? file.token?.expiresAt ?? file.expiry ?? file.expiresAt
+        return AntigravityCredentials(
+            accessToken: accessToken,
+            expiresAt: ISO8601Dates.parse(expiryString)
+        )
     }
 }

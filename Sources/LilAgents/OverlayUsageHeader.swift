@@ -38,47 +38,79 @@ import SwiftUI
 struct OverlayUsageHeader: View {
     let usage: UsageStore
 
+    private struct SegmentItem: Identifiable {
+        let tool: AgentTool
+        let percent: Double?
+        let dimmed: Bool
+        var id: String { tool.rawValue }
+    }
+
+    private var enabledSegments: [SegmentItem] {
+        var items: [SegmentItem] = []
+        if usage.claude != .disabled {
+            items.append(SegmentItem(
+                tool: .claude,
+                percent: usage.claude.usage?.session?.percent,
+                dimmed: usage.claude.isDimmed
+            ))
+        }
+        if usage.codex != .disabled {
+            items.append(SegmentItem(
+                tool: .codex,
+                percent: usage.codex.usage?.weekly?.percent,
+                dimmed: usage.codex.isDimmed
+            ))
+        }
+        if usage.grok != .disabled {
+            items.append(SegmentItem(
+                tool: .grok,
+                percent: usage.grok.usage?.weekly?.percent,
+                dimmed: usage.grok.isDimmed
+            ))
+        }
+        if usage.antigravity != .disabled {
+            items.append(SegmentItem(
+                tool: .antigravity,
+                percent: usage.antigravity.usage?.session?.percent,
+                dimmed: usage.antigravity.isDimmed
+            ))
+        }
+        return items
+    }
+
     var body: some View {
-        if usage.claude == .disabled && usage.codex == .disabled && usage.grok == .disabled {
+        let items = enabledSegments
+        if items.isEmpty {
             EmptyView()
         } else {
             VStack(spacing: 0) {
-                HStack(spacing: 8) {
-                    if usage.claude != .disabled {
-                        segment(
-                            tool: .claude,
-                            percent: usage.claude.usage?.session?.percent,
-                            dimmed: usage.claude.isDimmed
-                        )
-                    }
-                    if usage.codex != .disabled {
-                        segment(
-                            tool: .codex,
-                            percent: usage.codex.usage?.weekly?.percent,
-                            dimmed: usage.codex.isDimmed
-                        )
-                    }
-                    if usage.grok != .disabled {
-                        segment(
-                            tool: .grok,
-                            percent: usage.grok.usage?.weekly?.percent,
-                            dimmed: usage.grok.isDimmed
-                        )
-                    }
+                if items.count <= 3 {
+                    segmentRow(items)
+                } else {
+                    segmentRow(Array(items.prefix(2)))
+                    segmentRow(Array(items.dropFirst(2)))
                 }
-                .font(.caption)
-                .monospacedDigit()
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 12)
-                // Fixed height (matching OverlaySessionRow) instead of
-                // vertical padding: the header can never change the panel's
-                // frame as data arrives — same no-reflow discipline as the
-                // rows' hover reveal.
-                .frame(height: 26)
 
                 Divider()
             }
         }
+    }
+
+    private func segmentRow(_ items: [SegmentItem]) -> some View {
+        HStack(spacing: 8) {
+            ForEach(items) { item in
+                segment(tool: item.tool, percent: item.percent, dimmed: item.dimmed)
+            }
+        }
+        .font(.caption)
+        .monospacedDigit()
+        .foregroundStyle(.secondary)
+        .padding(.horizontal, 12)
+        // Fixed height (matching OverlaySessionRow) instead of
+        // vertical padding: the header can never change the panel's
+        // frame as data arrives — same no-reflow discipline as the
+        // rows' hover reveal.
+        .frame(height: 26)
     }
 
     /// One provider's segment: glyph in a fixed column, gauge flexing to

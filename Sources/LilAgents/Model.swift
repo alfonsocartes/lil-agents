@@ -5,6 +5,7 @@ enum AgentTool: String, Codable {
     case claude
     case codex
     case grok
+    case antigravity
     case unknown
 
     var display: String {
@@ -12,6 +13,7 @@ enum AgentTool: String, Codable {
         case .claude: return "Claude"
         case .codex: return "Codex"
         case .grok: return "Grok"
+        case .antigravity: return "Antigravity"
         case .unknown: return "Agent"
         }
     }
@@ -22,6 +24,7 @@ enum AgentTool: String, Codable {
         case .claude: return "sparkles"
         case .codex: return "chevron.left.forwardslash.chevron.right"
         case .grok: return "hare"
+        case .antigravity: return "sparkle"
         case .unknown: return "terminal"
         }
     }

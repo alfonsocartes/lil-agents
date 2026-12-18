@@ -4,11 +4,18 @@ public struct UsageSettings: Equatable, Sendable {
     public var claudeEnabled: Bool
     public var grokEnabled: Bool
     public var codexEnabled: Bool
+    public var antigravityEnabled: Bool
 
-    public init(claudeEnabled: Bool = false, grokEnabled: Bool = false, codexEnabled: Bool = false) {
+    public init(
+        claudeEnabled: Bool = false,
+        grokEnabled: Bool = false,
+        codexEnabled: Bool = false,
+        antigravityEnabled: Bool = false
+    ) {
         self.claudeEnabled = claudeEnabled
         self.grokEnabled = grokEnabled
         self.codexEnabled = codexEnabled
+        self.antigravityEnabled = antigravityEnabled
     }
 }
 
@@ -22,6 +29,7 @@ public actor UsageRefresher {
     private let claudeProvider: (any UsageProviding)?
     private let grokProvider: (any UsageProviding)?
     private let codexProvider: (any UsageProviding)?
+    private let antigravityProvider: (any UsageProviding)?
     private let now: @Sendable () -> Date
     private let transport: @Sendable (URLRequest) async throws -> (Data, URLResponse)
 
@@ -33,6 +41,7 @@ public actor UsageRefresher {
         claudeProvider: (any UsageProviding)? = nil,
         grokProvider: (any UsageProviding)? = nil,
         codexProvider: (any UsageProviding)? = nil,
+        antigravityProvider: (any UsageProviding)? = nil,
         now: @escaping @Sendable () -> Date = { Date() },
         transport: @escaping @Sendable (URLRequest) async throws -> (Data, URLResponse) = { try await URLSession.shared.data(for: $0) }
     ) {
@@ -41,6 +50,7 @@ public actor UsageRefresher {
         self.claudeProvider = claudeProvider
         self.grokProvider = grokProvider
         self.codexProvider = codexProvider
+        self.antigravityProvider = antigravityProvider
         self.now = now
         self.transport = transport
     }
@@ -53,6 +63,7 @@ public actor UsageRefresher {
         snap.claude = flagged(snap.claude, enabled: settings.claudeEnabled)
         snap.grok = flagged(snap.grok, enabled: settings.grokEnabled)
         snap.codex = flagged(snap.codex, enabled: settings.codexEnabled)
+        snap.antigravity = flagged(snap.antigravity, enabled: settings.antigravityEnabled)
         try? snapshotStore.save(snap)
         return snap
     }
@@ -80,7 +91,16 @@ public actor UsageRefresher {
             kind: .codex, enabled: settings.codexEnabled, prior: snapshot.codex,
             minAge: minAge, current: current
         )
-        let result = UsageSnapshot(claude: await claude, grok: await grok, codex: await codex)
+        async let antigravity = refreshSlot(
+            kind: .antigravity, enabled: settings.antigravityEnabled, prior: snapshot.antigravity,
+            minAge: minAge, current: current
+        )
+        let result = UsageSnapshot(
+            claude: await claude,
+            grok: await grok,
+            codex: await codex,
+            antigravity: await antigravity
+        )
         try? snapshotStore.save(result)
         return result
     }
@@ -110,6 +130,7 @@ public actor UsageRefresher {
             case .claude: _ = try TokenParsing.claude(raw)
             case .codex: _ = try TokenParsing.codex(raw)
             case .grok: _ = try TokenParsing.grok(raw, now: current)
+            case .antigravity: _ = try TokenParsing.antigravity(raw)
             }
         } catch {
             return credentialsMissing(prior: prior, current: current)
@@ -204,6 +225,7 @@ public actor UsageRefresher {
         case .claude: return claudeProvider
         case .grok: return grokProvider
         case .codex: return codexProvider
+        case .antigravity: return antigravityProvider
         }
     }
 
@@ -253,6 +275,9 @@ public actor UsageRefresher {
         case .grok:
             let token = try TokenParsing.grok(raw, now: current)
             return GrokUsageFetcher(accessToken: { token }, transport: transport, now: clock)
+        case .antigravity:
+            let credentials = try TokenParsing.antigravity(raw)
+            return AntigravityUsageFetcher(credentials: { credentials }, transport: transport, now: clock)
         }
     }
 }

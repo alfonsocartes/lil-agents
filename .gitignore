@@ -10,3 +10,6 @@ dist/
 # Xcode user state (in case the project is opened in Xcode)
 *.xcuserstate
 xcuserdata/
+
+# Local iOS OAuth secrets (copy from iOS/Secrets.xcconfig.example)
+iOS/Secrets.xcconfig

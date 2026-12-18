@@ -9,7 +9,7 @@ struct RootView: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    Text("Home Screen widgets for Claude, Codex, and Grok usage. Sign in on this phone.")
+                    Text("Home Screen widgets for Claude, Codex, Grok, and Antigravity usage. Sign in on this phone.")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                     widgetSetupSection

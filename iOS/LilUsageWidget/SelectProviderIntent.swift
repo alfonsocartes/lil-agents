@@ -5,6 +5,7 @@ enum ProviderChoice: String, AppEnum {
     case claude
     case codex
     case grok
+    case antigravity
 
     static var typeDisplayRepresentation: TypeDisplayRepresentation { "Provider" }
 
@@ -13,6 +14,7 @@ enum ProviderChoice: String, AppEnum {
             .claude: "Claude",
             .grok: "Grok",
             .codex: "Codex",
+            .antigravity: "Antigravity",
         ]
     }
 

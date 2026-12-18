@@ -58,11 +58,17 @@ private let fixedNow = Date(timeIntervalSince1970: 1_700_000_000)
 /// changes, so a value set afterwards wouldn't be reflected in the instance
 /// under test.
 @MainActor
-private func makeSettings(claudeEnabled: Bool = false, codexEnabled: Bool = false, grokEnabled: Bool = false) -> AppSettings {
+private func makeSettings(
+    claudeEnabled: Bool = false,
+    codexEnabled: Bool = false,
+    grokEnabled: Bool = false,
+    antigravityEnabled: Bool = false
+) -> AppSettings {
     let defaults = InMemoryDefaults()
     defaults.set(claudeEnabled, forKey: "usage.claudeEnabled")
     defaults.set(codexEnabled, forKey: "usage.codexEnabled")
     defaults.set(grokEnabled, forKey: "usage.grokEnabled")
+    defaults.set(antigravityEnabled, forKey: "usage.antigravityEnabled")
     return AppSettings(defaults: defaults)
 }
 
@@ -105,17 +111,30 @@ private func isLoading(_ state: ProviderUsageState) -> Bool {
 @Suite struct UsageStoreTests {
     @Test func startsDisabledWhenBothTogglesAreOff() {
         let settings = makeSettings()
-        let store = UsageStore(settings: settings, claudeProvider: StubUsageProvider([]), codexProvider: StubUsageProvider([]), grokProvider: StubUsageProvider([]))
+        let store = UsageStore(
+            settings: settings,
+            claudeProvider: StubUsageProvider([]),
+            codexProvider: StubUsageProvider([]),
+            grokProvider: StubUsageProvider([]),
+            antigravityProvider: StubUsageProvider([])
+        )
         #expect(store.claude == .disabled)
         #expect(store.codex == .disabled)
         #expect(store.grok == .disabled)
+        #expect(store.antigravity == .disabled)
     }
 
     @Test func enablingAfterConstructionTransitionsToAvailable() async {
         let settings = makeSettings()
         let usage = ProviderUsage(session: UsageWindow(percent: 40, resetsAt: nil), weekly: nil, fetchedAt: fixedNow)
         let provider = StubUsageProvider([.success(usage)])
-        let store = UsageStore(settings: settings, claudeProvider: provider, codexProvider: StubUsageProvider([]), grokProvider: StubUsageProvider([]))
+        let store = UsageStore(
+            settings: settings,
+            claudeProvider: provider,
+            codexProvider: StubUsageProvider([]),
+            grokProvider: StubUsageProvider([]),
+            antigravityProvider: StubUsageProvider([])
+        )
         #expect(store.claude == .disabled)
 
         settings.claudeUsageEnabled = true
@@ -127,7 +146,13 @@ private func isLoading(_ state: ProviderUsageState) -> Bool {
         let settings = makeSettings()
         let usage = ProviderUsage(session: nil, weekly: UsageWindow(percent: 7, resetsAt: nil), fetchedAt: fixedNow)
         let provider = StubUsageProvider([.success(usage)])
-        let store = UsageStore(settings: settings, claudeProvider: StubUsageProvider([]), codexProvider: StubUsageProvider([]), grokProvider: provider)
+        let store = UsageStore(
+            settings: settings,
+            claudeProvider: StubUsageProvider([]),
+            codexProvider: StubUsageProvider([]),
+            grokProvider: provider,
+            antigravityProvider: StubUsageProvider([])
+        )
         #expect(store.grok == .disabled)
 
         settings.grokUsageEnabled = true
@@ -135,11 +160,39 @@ private func isLoading(_ state: ProviderUsageState) -> Bool {
         #expect(store.grok == .available(usage))
     }
 
+    @Test func enablingAntigravityAfterConstructionTransitionsToAvailable() async {
+        let settings = makeSettings()
+        let usage = ProviderUsage(
+            session: UsageWindow(percent: 25, resetsAt: nil),
+            weekly: UsageWindow(percent: 60, resetsAt: nil),
+            fetchedAt: fixedNow
+        )
+        let provider = StubUsageProvider([.success(usage)])
+        let store = UsageStore(
+            settings: settings,
+            claudeProvider: StubUsageProvider([]),
+            codexProvider: StubUsageProvider([]),
+            grokProvider: StubUsageProvider([]),
+            antigravityProvider: provider
+        )
+        #expect(store.antigravity == .disabled)
+
+        settings.antigravityUsageEnabled = true
+        await waitUntil { store.antigravity == .available(usage) }
+        #expect(store.antigravity == .available(usage))
+    }
+
     @Test func disablingAfterAvailableReturnsToDisabled() async {
         let settings = makeSettings(claudeEnabled: true)
         let usage = ProviderUsage(session: nil, weekly: nil, fetchedAt: fixedNow)
         let provider = StubUsageProvider([.success(usage)])
-        let store = UsageStore(settings: settings, claudeProvider: provider, codexProvider: StubUsageProvider([]), grokProvider: StubUsageProvider([]))
+        let store = UsageStore(
+            settings: settings,
+            claudeProvider: provider,
+            codexProvider: StubUsageProvider([]),
+            grokProvider: StubUsageProvider([]),
+            antigravityProvider: StubUsageProvider([])
+        )
 
         await store.refresh()
         #expect(store.claude == .available(usage))
@@ -153,7 +206,7 @@ private func isLoading(_ state: ProviderUsageState) -> Bool {
         let settings = makeSettings(claudeEnabled: true)
         let usage = ProviderUsage(session: UsageWindow(percent: 40, resetsAt: nil), weekly: nil, fetchedAt: fixedNow)
         let provider = StubUsageProvider([.success(usage), .failure(.network("boom"))])
-        let store = UsageStore(settings: settings, claudeProvider: provider, codexProvider: StubUsageProvider([]), grokProvider: StubUsageProvider([]))
+        let store = UsageStore(settings: settings, claudeProvider: provider, codexProvider: StubUsageProvider([]), grokProvider: StubUsageProvider([]), antigravityProvider: StubUsageProvider([]))
 
         await store.refresh()
         #expect(store.claude == .available(usage))
@@ -170,7 +223,7 @@ private func isLoading(_ state: ProviderUsageState) -> Bool {
     @Test func failureFirstBecomesUnavailable() async {
         let settings = makeSettings(claudeEnabled: true)
         let provider = StubUsageProvider([.failure(.credentialsMissing)])
-        let store = UsageStore(settings: settings, claudeProvider: provider, codexProvider: StubUsageProvider([]), grokProvider: StubUsageProvider([]))
+        let store = UsageStore(settings: settings, claudeProvider: provider, codexProvider: StubUsageProvider([]), grokProvider: StubUsageProvider([]), antigravityProvider: StubUsageProvider([]))
 
         await store.refresh()
         #expect(store.claude == .unavailable(.credentialsMissing))
@@ -184,7 +237,7 @@ private func isLoading(_ state: ProviderUsageState) -> Bool {
             .failure(.network("down")),
             .success(ProviderUsage(session: nil, weekly: nil, fetchedAt: fixedNow)),
         ])
-        let store = UsageStore(settings: settings, claudeProvider: provider, codexProvider: StubUsageProvider([]), grokProvider: StubUsageProvider([]))
+        let store = UsageStore(settings: settings, claudeProvider: provider, codexProvider: StubUsageProvider([]), grokProvider: StubUsageProvider([]), antigravityProvider: StubUsageProvider([]))
         store.now = { clock }
 
         settings.claudeUsageEnabled = true
@@ -225,7 +278,7 @@ private func isLoading(_ state: ProviderUsageState) -> Bool {
             .failure(.rateLimited(retryAfter: 120)),
             .success(ProviderUsage(session: nil, weekly: nil, fetchedAt: fixedNow)),
         ])
-        let store = UsageStore(settings: settings, claudeProvider: provider, codexProvider: StubUsageProvider([]), grokProvider: StubUsageProvider([]))
+        let store = UsageStore(settings: settings, claudeProvider: provider, codexProvider: StubUsageProvider([]), grokProvider: StubUsageProvider([]), antigravityProvider: StubUsageProvider([]))
         store.now = { clock }
 
         settings.claudeUsageEnabled = true
@@ -252,7 +305,7 @@ private func isLoading(_ state: ProviderUsageState) -> Bool {
         let settings = makeSettings(claudeEnabled: true)
         let usage = ProviderUsage(session: nil, weekly: nil, fetchedAt: fixedNow)
         let provider = StubUsageProvider([.success(usage)])
-        let store = UsageStore(settings: settings, claudeProvider: provider, codexProvider: StubUsageProvider([]), grokProvider: StubUsageProvider([]))
+        let store = UsageStore(settings: settings, claudeProvider: provider, codexProvider: StubUsageProvider([]), grokProvider: StubUsageProvider([]), antigravityProvider: StubUsageProvider([]))
 
         async let first: Void = store.refresh()
         async let second: Void = store.refresh()

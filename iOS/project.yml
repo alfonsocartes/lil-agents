@@ -1,4 +1,7 @@
 name: LilUsage
+configFiles:
+  Debug: Config.xcconfig
+  Release: Config.xcconfig
 options:
   bundleIdPrefix: com.wandity
   deploymentTarget:

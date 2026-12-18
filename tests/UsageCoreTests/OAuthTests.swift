@@ -134,6 +134,109 @@ import Testing
     }
 }
 
+@Suite struct AntigravityOAuthTests {
+    @Test func startURLUsesGoogleAuthorizeAndPKCE() {
+        let pkce = PKCE(verifier: "ver", challenge: "chal", state: "st")
+        let redirect = "http://127.0.0.1:51121/oauth-callback"
+        let start = AntigravityOAuth.start(redirectURI: redirect, pkce: pkce)
+        let items = URLComponents(url: start.authorizationURL, resolvingAgainstBaseURL: false)!.queryItems!
+        let map = Dictionary(uniqueKeysWithValues: items.map { ($0.name, $0.value ?? "") })
+        #expect(start.authorizationURL.host == "accounts.google.com")
+        #expect(start.redirectURI == redirect)
+        #expect(map["client_id"] == "1071006060591-tmhssin2h21lcre235vtolojh4g403ep.apps.googleusercontent.com")
+        #expect(map["redirect_uri"] == redirect)
+        #expect(map["response_type"] == "code")
+        #expect(map["access_type"] == "offline")
+        #expect(map["prompt"] == "consent")
+        #expect(map["code_challenge"] == "chal")
+        #expect(map["code_challenge_method"] == "S256")
+        #expect(map["state"] == "st")
+        #expect(map["scope"]?.contains("cloud-platform") == true)
+    }
+
+    @Test func extractCodeHandlesCallbackURLBareCodeAndErrors() throws {
+        let url = "http://127.0.0.1:51121/oauth-callback?code=4%2F0abc&state=st"
+        #expect(try AntigravityOAuth.extractCode(from: url, expectedState: "st") == "4/0abc")
+        #expect(try AntigravityOAuth.extractCode(from: "  4/0bare  ", expectedState: "st") == "4/0bare")
+
+        do {
+            _ = try AntigravityOAuth.extractCode(
+                from: "http://127.0.0.1:51121/oauth-callback?code=abc&state=wrong",
+                expectedState: "st"
+            )
+            Issue.record("expected state mismatch")
+        } catch let error as OAuthLoginError {
+            #expect(error == .denied("State mismatch"))
+        }
+
+        do {
+            _ = try AntigravityOAuth.extractCode(
+                from: "http://127.0.0.1:51121/oauth-callback?error=access_denied&state=st",
+                expectedState: "st"
+            )
+            Issue.record("expected denied")
+        } catch let error as OAuthLoginError {
+            #expect(error == .denied("access_denied"))
+        }
+
+        do {
+            _ = try AntigravityOAuth.extractCode(from: "   ", expectedState: "st")
+            Issue.record("expected badResponse")
+        } catch let error as OAuthLoginError {
+            #expect(error == .badResponse("empty code"))
+        }
+    }
+
+    @Test func exchangePostsFormEncodedTokenRequest() async throws {
+        let pkce = PKCE(verifier: "ver", challenge: "chal", state: "st")
+        let redirect = "http://127.0.0.1:51121/oauth-callback"
+        let body = #"{"access_token":"ya29.tok","refresh_token":"1//ref","expires_in":3600}"#
+        let spy = TransportSpy([.success(status: 200, body: Data(body.utf8))])
+        let tokens = try await AntigravityOAuth.exchange(
+            code: "AUTHCODE",
+            redirectURI: redirect,
+            pkce: pkce,
+            clientSecret: "test-secret",
+            transport: spy.handle,
+            now: fixedNow
+        )
+        #expect(tokens.accessToken == "ya29.tok")
+        #expect(tokens.refreshToken == "1//ref")
+        #expect(tokens.expiresAt == fixedNow.addingTimeInterval(3600))
+
+        let sent = spy.requests.first!
+        #expect(sent.url?.absoluteString == "https://oauth2.googleapis.com/token")
+        #expect(sent.httpMethod == "POST")
+        #expect(sent.value(forHTTPHeaderField: "Content-Type") == "application/x-www-form-urlencoded")
+        let form = String(decoding: sent.httpBody!, as: UTF8.self)
+        #expect(form.contains("grant_type=authorization_code"))
+        #expect(form.contains("code=AUTHCODE"))
+        #expect(form.contains("client_secret=test-secret"))
+        #expect(form.contains("code_verifier=ver"))
+    }
+
+    @Test func exchangeWithoutClientSecretFailsDeniedWithoutNetwork() async {
+        let pkce = PKCE(verifier: "ver", challenge: "chal", state: "st")
+        let spy = TransportSpy([.success(status: 200, body: Data())])
+        do {
+            _ = try await AntigravityOAuth.exchange(
+                code: "AUTHCODE",
+                redirectURI: "http://127.0.0.1:51121/oauth-callback",
+                pkce: pkce,
+                clientSecret: nil,
+                transport: spy.handle,
+                now: fixedNow
+            )
+            Issue.record("expected .denied")
+        } catch let error as OAuthLoginError {
+            #expect(error == .denied("Missing Antigravity OAuth client secret"))
+        } catch {
+            Issue.record("wrong error \(error)")
+        }
+        #expect(spy.callCount == 0)
+    }
+}
+
 @Suite struct CredentialBlobTests {
     @Test func claudeBlobRoundTripsThroughTokenParsing() throws {
         let blob = CredentialBlob.claude(OAuthTokens(accessToken: "a", refreshToken: "r", expiresAt: fixedNow))
@@ -165,5 +268,80 @@ import Testing
         """
         let session = try TokenRefresh.refreshable(kind: .grok, raw: raw, now: fixedNow)
         #expect(session.refreshToken == "r-fresh")
+    }
+
+    @Test func antigravityBlobRoundTripsThroughTokenParsingAndRefreshable() throws {
+        let expires = fixedNow.addingTimeInterval(3600)
+        let blob = CredentialBlob.encode(
+            OAuthTokens(accessToken: "ya29.a", refreshToken: "1//r", expiresAt: expires),
+            kind: .antigravity
+        )
+        let creds = try TokenParsing.antigravity(blob)
+        #expect(creds.accessToken == "ya29.a")
+        #expect(creds.expiresAt == expires)
+
+        let session = try TokenRefresh.refreshable(kind: .antigravity, raw: blob)
+        #expect(session.refreshToken == "1//r")
+        #expect(session.expiresAt == expires)
+        #expect(TokenRefresh.needsRefresh(kind: .antigravity, raw: blob, now: expires))
+    }
+
+    @Test func antigravityNanosecondExpiryTriggersNeedsRefresh() throws {
+        let raw = """
+        {
+          "auth_method": "consumer",
+          "token": {
+            "access_token": "ya29.old",
+            "refresh_token": "1//keep-me",
+            "expiry": "2023-11-14T22:13:50.401313738Z"
+          }
+        }
+        """
+        #expect(TokenRefresh.needsRefresh(kind: .antigravity, raw: raw, now: fixedNow))
+    }
+
+    @Test func antigravityRefreshPreservesRefreshTokenWhenGoogleOmitsIt() async throws {
+        let raw = CredentialBlob.antigravity(
+            OAuthTokens(accessToken: "ya29.old", refreshToken: "1//keep-me", expiresAt: fixedNow)
+        )
+        let spy = TransportSpy([
+            .success(status: 200, body: Data(#"{"access_token":"ya29.new","expires_in":3600}"#.utf8)),
+        ])
+        let updated = try await TokenRefresh.refresh(
+            kind: .antigravity,
+            raw: raw,
+            transport: spy.handle,
+            now: fixedNow,
+            antigravityClientSecret: "test-secret"
+        )
+        let updatedBlob = try #require(updated)
+        let creds = try TokenParsing.antigravity(updatedBlob)
+        #expect(creds.accessToken == "ya29.new")
+        #expect(creds.expiresAt == fixedNow.addingTimeInterval(3600))
+
+        let session = try TokenRefresh.refreshable(kind: .antigravity, raw: updatedBlob)
+        #expect(session.refreshToken == "1//keep-me")
+
+        let sent = spy.requests.first!
+        #expect(sent.url?.absoluteString == "https://oauth2.googleapis.com/token")
+        let form = String(decoding: sent.httpBody!, as: UTF8.self)
+        #expect(form.contains("grant_type=refresh_token"))
+        #expect(form.contains("client_secret=test-secret"))
+    }
+
+    @Test func antigravityRefreshWithoutClientSecretReturnsNilWithoutNetwork() async throws {
+        let raw = CredentialBlob.antigravity(
+            OAuthTokens(accessToken: "ya29.old", refreshToken: "1//keep-me", expiresAt: fixedNow)
+        )
+        let spy = TransportSpy([.success(status: 200, body: Data())])
+        let updated = try await TokenRefresh.refresh(
+            kind: .antigravity,
+            raw: raw,
+            transport: spy.handle,
+            now: fixedNow,
+            antigravityClientSecret: nil
+        )
+        #expect(updated == nil)
+        #expect(spy.callCount == 0)
     }
 }

@@ -127,10 +127,33 @@ import Testing
         #expect(AgentTool(rawValue: "grok")?.display == "Grok")
     }
 
+    @Test func antigravityToolDisplaySymbolAndLifecycle() {
+        #expect(AgentTool(rawValue: "antigravity")?.display == "Antigravity")
+        #expect(AgentTool.antigravity.symbol == "sparkle")
+
+        let store = SessionStore()
+        store.apply(makeEvent("SessionStart", tool: "antigravity"))
+        #expect(store.sessions.first?.tool == .antigravity)
+        #expect(status(store) == .working)
+
+        store.apply(makeEvent("Stop", tool: "antigravity"))
+        #expect(status(store) == .idle)
+
+        store.apply(makeEvent("PreInvocation", tool: "antigravity"))
+        #expect(status(store) == .working)
+
+        store.apply(makeEvent("Stop", tool: "antigravity"))
+        #expect(status(store) == .idle)
+
+        store.apply(makeEvent("PostInvocation", tool: "antigravity"))
+        #expect(status(store) == .working)
+    }
+
     @Test func vendorLogoImagesLoad() {
         #expect(AgentTool.claude.logoImage != nil)
         #expect(AgentTool.codex.logoImage != nil)
         #expect(AgentTool.grok.logoImage != nil)
+        #expect(AgentTool.antigravity.logoImage != nil)
         #expect(AgentTool.unknown.logoImage == nil)
     }
 
