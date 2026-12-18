@@ -301,9 +301,13 @@ enum UsageMenuBarIcon {
             if let logo = row.logoImage {
                 // Draw into this 2x bitmap directly. An offscreen tint at
                 // `glyphBox` point size is 1x and looks soft here.
+                // Apply `alpha` via the logo draw's `fraction` and tint with
+                // opaque `baseColor` using `.sourceAtop`: Porter-Duff
+                // source-atop preserves destination alpha, so filling with
+                // `rowColor` after a fraction-1 draw left alpha at 1.0.
                 NSGraphicsContext.saveGraphicsState()
-                rowColor.set()
-                logo.draw(in: glyphBox, from: .zero, operation: .sourceOver, fraction: 1)
+                logo.draw(in: glyphBox, from: .zero, operation: .sourceOver, fraction: alpha)
+                baseColor.set()
                 glyphBox.fill(using: .sourceAtop)
                 NSGraphicsContext.restoreGraphicsState()
             } else if let glyph = NSImage(systemSymbolName: row.symbolName, accessibilityDescription: nil)?

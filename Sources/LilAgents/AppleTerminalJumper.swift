@@ -19,6 +19,10 @@ struct AppleTerminalJumper: TerminalJumper {
     /// so `TmuxJumper` can reuse it directly for a precise host-window raise
     /// via a captured `host_tty`.
     static func jump(tty: String) {
+        guard AppleScriptSupport.isRunning(bundleIDs: [TerminalBundleIDs.appleTerminal]) else {
+            NSLog("AppleTerminalJumper: Terminal is not running; skipping jump")
+            return
+        }
         let escaped = AppleScriptSupport.escapeForAppleScriptString(tty)
         let script = """
         tell application "Terminal"

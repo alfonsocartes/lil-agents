@@ -449,6 +449,71 @@ import Testing
         #expect(system.lifecycle.trackedLifecycleCount == 1)
     }
 
+    /// Toggling "Show background agents" off and back on must not tombstone
+    /// still-running background agents — their next event revives the row.
+    @Test func togglingBackgroundSessionsOffAndOnRevivesRunningAgent() {
+        let system = makeSystem()
+        var showsBackground = true
+        system.lifecycle.showsBackgroundSessions = { showsBackground }
+        let process = processIdentity(pid: 305)
+
+        system.lifecycle.receive(
+            makeEvent("SessionStart", id: "exec", tool: "codex", agentPID: process.pid, headless: true),
+            processLookup: .running(process)
+        )
+        #expect(system.store.sessions.map(\.id) == ["exec"])
+
+        showsBackground = false
+        system.lifecycle.dropBackgroundSessions()
+        #expect(system.store.sessions.isEmpty)
+        #expect(system.lifecycle.trackedLifecycleCount == 0)
+        #expect(system.observer.cancelCount[process] == 1)
+
+        showsBackground = true
+        system.lifecycle.receive(
+            makeEvent("UserPromptSubmit", id: "exec", tool: "codex", agentPID: process.pid, headless: true),
+            processLookup: .running(process)
+        )
+        #expect(system.store.sessions.map(\.id) == ["exec"])
+        #expect(system.lifecycle.trackedLifecycleCount == 1)
+    }
+
+    /// `/clear` can deliver SessionStart ahead of its paired
+    /// `SessionEnd(reason: "clear")` for the same (sessionID, pid). Within the
+    /// grace window the stale clear SessionEnd is ignored; past the window (or
+    /// for a normal non-clear SessionEnd) teardown proceeds normally.
+    @Test func outOfOrderClearSessionEndRightAfterSessionStartIsIgnored() {
+        let system = makeSystem()
+        var clock = Date(timeIntervalSince1970: 4_000_000)
+        system.store.now = { clock }
+        system.lifecycle.now = { clock }
+        let process = processIdentity(pid: 306)
+
+        system.lifecycle.receive(
+            makeEvent("SessionStart", id: "cleared", agentPID: process.pid),
+            processLookup: .running(process)
+        )
+        #expect(system.store.sessions.map(\.id) == ["cleared"])
+
+        // Paired `/clear` SessionEnd arrives 0.2s later — ignored.
+        clock = clock.addingTimeInterval(0.2)
+        system.lifecycle.receive(
+            makeEvent("SessionEnd", id: "cleared", reason: "clear", agentPID: process.pid),
+            processLookup: .running(process)
+        )
+        #expect(system.store.sessions.map(\.id) == ["cleared"])
+        #expect(system.observer.cancelCount[process, default: 0] == 0)
+
+        // Past the grace window, a subsequent clear SessionEnd terminates normally.
+        clock = clock.addingTimeInterval(2.0)
+        system.lifecycle.receive(
+            makeEvent("SessionEnd", id: "cleared", reason: "clear", agentPID: process.pid),
+            processLookup: .running(process)
+        )
+        #expect(system.store.sessions.isEmpty)
+        #expect(system.observer.cancelCount[process] == 1)
+    }
+
     @Test func dropAllSessionsEndsForegroundAndBackgroundLifecycles() {
         let system = makeSystem()
         system.lifecycle.showsBackgroundSessions = { true }

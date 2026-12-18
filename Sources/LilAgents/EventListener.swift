@@ -346,9 +346,11 @@ final class EventListener: Sendable {
         }
         let generation = bindGeneration.withLock { $0 }
         guard isRunning else { return }
-        Task { @MainActor in
-            guard self.bindGeneration.withLock({ $0 == generation }), self.isRunning else { return }
-            self.lifecycle.receive(event, processLookup: processLookup)
+        DispatchQueue.main.async {
+            MainActor.assumeIsolated {
+                guard self.bindGeneration.withLock({ $0 == generation }), self.isRunning else { return }
+                self.lifecycle.receive(event, processLookup: processLookup)
+            }
         }
     }
 

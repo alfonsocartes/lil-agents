@@ -1,11 +1,11 @@
 import SwiftUI
 
-/// The overlay's usage header: ONE 26pt line above the session list, shared
-/// by every enabled provider. Each provider renders a segment — glyph,
-/// capacity gauge, percent — and the segments split the row's full width
-/// equally (`maxWidth: .infinity`): three providers split the 180pt row
-/// in thirds, two get half each, a single provider stretches across the
-/// whole row (no ghost space reserved for the disabled one). Claude shows
+/// The overlay's usage header: ONE 26pt line above the session list when 1–2
+/// providers are enabled, or two 26pt lines when 3–4 are enabled. Each
+/// provider renders a segment — glyph, capacity gauge, percent — and the
+/// segments on a row split the 180pt width equally (`maxWidth: .infinity`):
+/// two providers get half each, a single provider stretches across the whole
+/// row (no ghost space reserved for disabled providers). Claude shows
 /// its 5-hour window, Codex its weekly, Grok its billing period (mapped onto
 /// `weekly`) — the user's explicit choice of window per provider; see
 /// UsageModel.swift and the feature plan. Lives
@@ -84,7 +84,7 @@ struct OverlayUsageHeader: View {
             EmptyView()
         } else {
             VStack(spacing: 0) {
-                if items.count <= 3 {
+                if items.count <= 2 {
                     segmentRow(items)
                 } else {
                     segmentRow(Array(items.prefix(2)))
@@ -137,7 +137,7 @@ struct OverlayUsageHeader: View {
                     UsageUrgency(percent: percent).tint.map(AnyShapeStyle.init)
                         ?? AnyShapeStyle(.secondary)
                 )
-                .frame(width: 26, alignment: .trailing)
+                .frame(width: 32, alignment: .trailing)
         }
         .frame(maxWidth: .infinity)
         .opacity(dimmed ? 0.5 : 1)
