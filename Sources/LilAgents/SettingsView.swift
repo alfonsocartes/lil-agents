@@ -190,7 +190,7 @@ struct SettingsView: View {
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
 
-            if let error = IPhoneTokenHandoff.lastError {
+            if let error = IPhoneTokenHandoff.state.lastError {
                 Text(error)
                     .font(.system(size: 11))
                     .foregroundStyle(.red)

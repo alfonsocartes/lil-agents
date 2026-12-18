@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import Security
 import Synchronization
@@ -184,8 +185,7 @@ enum LilAgents {
 
         do {
             try fm.createDirectory(at: supportDir, withIntermediateDirectories: true)
-            try token.write(to: tokenURL, atomically: true, encoding: .utf8)
-            try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: tokenURL.path)
+            try writeTokenAtomically(token, to: tokenURL)
         } catch {
             // Another process may have raced us to create the file — re-read
             // rather than fail outright.
@@ -206,6 +206,54 @@ enum LilAgents {
         return token
     }
 
+    /// Writes `token` to a unique sibling temp file created directly with mode
+    /// `0600` (`O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW`), then renames it
+    /// into place — avoiding the `0644` → `chmod 0600` TOCTOU window.
+    private static func writeTokenAtomically(_ token: String, to destination: URL) throws {
+        let tempURL = destination
+            .deletingLastPathComponent()
+            .appendingPathComponent(".token.\(UUID().uuidString).tmp")
+        let fd = Darwin.open(tempURL.path, O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW, mode_t(0o600))
+        guard fd >= 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+
+        var needsCleanup = true
+        defer {
+            if needsCleanup {
+                _ = Darwin.unlink(tempURL.path)
+            }
+        }
+
+        let bytes = Array(token.utf8)
+        let writeOK: Bool = bytes.withUnsafeBytes { rawBuffer in
+            guard let base = rawBuffer.baseAddress else { return true }
+            var written = 0
+            while written < rawBuffer.count {
+                let n = Darwin.write(fd, base.advanced(by: written), rawBuffer.count - written)
+                if n < 0 {
+                    if errno == EINTR { continue }
+                    return false
+                }
+                written += n
+            }
+            return true
+        }
+        let writeErr = errno
+        let closeResult = Darwin.close(fd)
+        guard writeOK else {
+            throw POSIXError(POSIXErrorCode(rawValue: writeErr) ?? .EIO)
+        }
+        guard closeResult == 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+
+        guard Darwin.rename(tempURL.path, destination.path) == 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        needsCleanup = false
+    }
+
     private static func readToken(_ fm: FileManager) -> String? {
         guard let data = try? Data(contentsOf: tokenURL),
               let text = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -222,7 +270,7 @@ enum LilAgents {
         let aBytes = Array(a.utf8)
         let bBytes = Array(b.utf8)
         let length = max(aBytes.count, bBytes.count, 1)
-        var diff: UInt8 = UInt8(truncatingIfNeeded: aBytes.count ^ bBytes.count)
+        var diff: UInt8 = aBytes.count == bBytes.count ? 0 : 1
         for i in 0..<length {
             let x = i < aBytes.count ? aBytes[i] : 0
             let y = i < bBytes.count ? bBytes[i] : 0

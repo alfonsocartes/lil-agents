@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 @testable import LilAgents
 
@@ -21,5 +22,30 @@ import Testing
 
     @Test func presentCLIBlobUpserts() {
         #expect(IPhoneTokenHandoff.action(enabled: true, cliBlob: "{\"a\":1}") == .upsert("{\"a\":1}"))
+    }
+
+    @Test func disabledShortCircuitsBeforeReadingOrSaving() {
+        var readCount = 0
+        var saveCount = 0
+        let error = IPhoneTokenHandoff.performSync(
+            enabled: false,
+            readBlob: { _ in
+                readCount += 1
+                return "{\"token\":\"secret\"}"
+            },
+            saveBlob: { _, _ in
+                saveCount += 1
+            }
+        )
+        #expect(error == nil)
+        #expect(readCount == 0)
+        #expect(saveCount == 0)
+    }
+
+    @Test func decodeKeychainOutputDecodesHexPayload() {
+        let json = "{\"claudeAiOauth\":{\"accessToken\":\"abc\"}}"
+        let hex = Data(json.utf8).map { String(format: "%02x", $0) }.joined()
+        #expect(IPhoneTokenHandoff.decodeKeychainOutput(Data(hex.utf8)) == json)
+        #expect(IPhoneTokenHandoff.decodeKeychainOutput(Data(json.utf8)) == json)
     }
 }

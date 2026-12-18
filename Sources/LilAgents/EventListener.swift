@@ -26,15 +26,26 @@ final class EventListener: Sendable {
     /// Caps concurrent in-flight connections so a flood of opens can't grow
     /// unbounded per-connection state.
     private static let maxConnections = 16
+    /// Maximum time an accepted connection has to send a complete HTTP request
+    /// and receive its response before being cancelled and evicted.
+    private static let defaultReadTimeout: TimeInterval = 5
+
+    /// Stored exclusively inside `activeConnections` (`Mutex`); `DispatchWorkItem.cancel()`
+    /// is thread-safe and the item executes on `queue`.
+    private struct TrackedConnection: @unchecked Sendable {
+        let connection: NWConnection
+        let timeout: DispatchWorkItem
+    }
 
     // `Sendable` is checked, not asserted: every stored property is an
     // immutable `let` of a Sendable type (`SessionStore` is @MainActor-
-    // isolated, hence Sendable; the two mutable pieces of state live inside
+    // isolated, hence Sendable; the mutable pieces of state live inside
     // `Mutex`es). NWListener/NWConnection handlers are `@Sendable` closures
     // running on `queue`, so `self` must legitimately cross isolation here.
     private let lifecycle: SessionLifecycleCoordinator
     private let processResolver: any ProcessIdentityResolving
     private let token: String
+    private let readTimeout: TimeInterval
     /// Retains the live NWListener while tracking is on. Mutex-wrapped so
     /// start/stop from the main actor and the listener queue stay concurrency-
     /// safe. `nil` means stopped.
@@ -43,25 +54,33 @@ final class EventListener: Sendable {
     /// previous generation cannot resurrect a listener after disable.
     private let bindGeneration = Mutex(UInt64(0))
     private let queue = DispatchQueue(label: "lilagents.listener")
-    /// In-flight connection count. Only ever touched from handlers running on
-    /// the serial `queue`, but kept in a Mutex so the invariant is enforced by
-    /// the type system rather than by convention.
-    private let activeConnections = Mutex(0)
+    /// Tracked in-flight connections keyed by `ObjectIdentifier` so each
+    /// connection is removed (and its slot freed) at most once across normal
+    /// completion, failure, cancellation, timeout, or `stop()`.
+    private let activeConnections = Mutex<[ObjectIdentifier: TrackedConnection]>([:])
 
     init(
         lifecycle: SessionLifecycleCoordinator,
         processResolver: any ProcessIdentityResolving,
-        token: String
+        token: String,
+        readTimeout: TimeInterval = EventListener.defaultReadTimeout
     ) {
         self.lifecycle = lifecycle
         self.processResolver = processResolver
         self.token = token
+        self.readTimeout = readTimeout
     }
 
     /// True while a listener is retained. Tests use this instead of racing
     /// a TCP connect; production only cares that start/stop flip it.
     var isRunning: Bool {
         listener.withLock { $0 != nil }
+    }
+
+    /// Number of currently tracked in-flight connections. Exposed internally
+    /// for unit tests verifying timeout and `stop()` cleanup.
+    internal var activeConnectionCount: Int {
+        activeConnections.withLock { $0.count }
     }
 
     func start() {
@@ -77,13 +96,23 @@ final class EventListener: Sendable {
     }
 
     /// Unbinds port 54173. No-op if already stopped. Invalidates in-flight
-    /// bind retries so a disable cannot lose a race to a delayed `start()`.
+    /// bind retries so a disable cannot lose a race to a delayed `start()`,
+    /// and cancels any tracked in-flight connections.
     func stop() {
         bindGeneration.withLock { $0 += 1 }
         let existing = listener.withLock { slot -> NWListener? in
             let current = slot
             slot = nil
             return current
+        }
+        let tracked = activeConnections.withLock { connections -> [TrackedConnection] in
+            let current = Array(connections.values)
+            connections.removeAll()
+            return current
+        }
+        for entry in tracked {
+            entry.timeout.cancel()
+            entry.connection.cancel()
         }
         guard let existing else { return }
         existing.cancel()
@@ -161,9 +190,17 @@ final class EventListener: Sendable {
     }
 
     private func handle(_ conn: NWConnection) {
-        let accepted = activeConnections.withLock { count -> Bool in
-            guard count < Self.maxConnections else { return false }
-            count += 1
+        guard isRunning else {
+            conn.cancel()
+            return
+        }
+        let id = ObjectIdentifier(conn)
+        let timeout = DispatchWorkItem { [weak self] in
+            self?.releaseConnection(conn, cancel: true)
+        }
+        let accepted = activeConnections.withLock { connections -> Bool in
+            guard connections.count < Self.maxConnections else { return false }
+            connections[id] = TrackedConnection(connection: conn, timeout: timeout)
             return true
         }
         guard accepted else {
@@ -172,8 +209,26 @@ final class EventListener: Sendable {
             conn.cancel()
             return
         }
+        conn.stateUpdateHandler = { [weak self] state in
+            switch state {
+            case .failed, .cancelled:
+                self?.releaseConnection(conn, cancel: false)
+            default:
+                break
+            }
+        }
+        queue.asyncAfter(deadline: .now() + readTimeout, execute: timeout)
         conn.start(queue: queue)
         receive(conn, buffer: Data())
+    }
+
+    private func releaseConnection(_ conn: NWConnection, cancel: Bool) {
+        let id = ObjectIdentifier(conn)
+        let removed = activeConnections.withLock { $0.removeValue(forKey: id) }
+        removed?.timeout.cancel()
+        if cancel {
+            conn.cancel()
+        }
     }
 
     /// Accumulate bytes until we have headers + full body (per Content-Length),
@@ -205,7 +260,11 @@ final class EventListener: Sendable {
                 break
             }
 
-            if isComplete || error != nil {
+            if error != nil {
+                self.releaseConnection(conn, cancel: true)
+                return
+            }
+            if isComplete {
                 self.respond(conn, status: "400 Bad Request")
                 return
             }
@@ -296,8 +355,11 @@ final class EventListener: Sendable {
     private func respond(_ conn: NWConnection, status: String) {
         let response = "HTTP/1.1 \(status)\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
         conn.send(content: Data(response.utf8), completion: .contentProcessed { [weak self] _ in
-            conn.cancel()
-            self?.activeConnections.withLock { $0 -= 1 }
+            if let self {
+                self.releaseConnection(conn, cancel: true)
+            } else {
+                conn.cancel()
+            }
         })
     }
 }

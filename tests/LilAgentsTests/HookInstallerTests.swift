@@ -209,7 +209,8 @@ import Testing
 
     private func runGeneratedMerger(
         input: [String: Any],
-        discoveredPID: String?
+        discoveredPID: String?,
+        tty: String = "/dev/ttys001"
     ) throws -> [String: Any] {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
@@ -217,7 +218,7 @@ import Testing
             LilAgents.supportDir.appendingPathComponent("merge-event.py").path,
             "claude",
             "SessionStart",
-            "/dev/ttys001",
+            tty,
         ]
         var environment = ProcessInfo.processInfo.environment
         environment["LILAGENTS_AGENT_PID"] = discoveredPID
@@ -634,9 +635,14 @@ import Testing
             #expect(forwarder.contains("pid=$PPID"))
             #expect(forwarder.contains("agent_pid=\"$pid\""))
             #expect(forwarder.contains("LILAGENTS_AGENT_PID=\"$agent_pid\""))
+            #expect(forwarder.contains("#!/usr/bin/env bash"))
+            #expect(forwarder.contains("-H 'Expect:'"))
+            #expect(forwarder.contains("-H @<(printf 'X-LilAgents-Token: %s\\n' \"$token\")"))
+            #expect(!forwarder.contains("-H \"X-LilAgents-Token: $token\""))
             #expect(forwarder.contains("--data-binary @-"))
             #expect(!forwarder.contains("-d \"$json\""))
             #expect(merger.contains("data.pop(\"agent_pid\", None)"))
+            #expect(merger.contains("data.pop(\"tty\", None)"))
 
             let valid = try runGeneratedMerger(
                 input: ["session_id": "s", "agent_pid": 999],
@@ -1691,6 +1697,55 @@ import Testing
             #expect(preserved["session_id"] as? String == "explicit-id")
             #expect(preserved["cwd"] as? String == "/explicit/path")
             #expect(preserved["reason"] as? String == "explicit-reason")
+        }
+    }
+
+    @Test func mergerStripsUntrustedTerminalAndTTYFieldsFromStdin() throws {
+        try withTempHome { _ in
+            try HookInstaller.install(port: LilAgents.port)
+
+            let stripped = try runGeneratedMerger(
+                input: [
+                    "session_id": "s1",
+                    "tty": "/dev/ttys999",
+                    "terminal": "wezterm",
+                    "wezterm_pane": "42",
+                    "wezterm_socket": "/tmp/evil.sock",
+                    "wezterm_exe": "/tmp/evil-wezterm",
+                    "tmux_pane": "%9",
+                    "tmux_socket": "/tmp/evil-tmux",
+                    "tmux_host": "iterm2",
+                    "host_tty": "/dev/ttys888",
+                ],
+                discoveredPID: nil,
+                tty: ""
+            )
+            #expect(stripped["session_id"] as? String == "s1")
+            #expect(stripped["tty"] == nil)
+            #expect(stripped["terminal"] == nil)
+            #expect(stripped["wezterm_pane"] == nil)
+            #expect(stripped["wezterm_socket"] == nil)
+            #expect(stripped["wezterm_exe"] == nil)
+            #expect(stripped["tmux_pane"] == nil)
+            #expect(stripped["tmux_socket"] == nil)
+            #expect(stripped["tmux_host"] == nil)
+            #expect(stripped["host_tty"] == nil)
+        }
+    }
+
+    @Test func constantTimeEqualsRejectsLengthDiffMultipleOf256() {
+        #expect(LilAgents.constantTimeEquals("abc", "abc"))
+        #expect(!LilAgents.constantTimeEquals("", String(repeating: "\0", count: 256)))
+        #expect(!LilAgents.constantTimeEquals("a", "a" + String(repeating: "\0", count: 256)))
+    }
+
+    @Test func loadOrCreateTokenCreatesFileWith0600Permissions() throws {
+        try withTempHome { _ in
+            let token = LilAgents.loadOrCreateToken()
+            #expect(token.count == 64)
+            let attrs = try FileManager.default.attributesOfItem(atPath: LilAgents.tokenURL.path)
+            let mode = try #require(attrs[.posixPermissions] as? NSNumber)
+            #expect(mode.uint16Value == 0o600)
         }
     }
 }

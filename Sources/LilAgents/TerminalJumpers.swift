@@ -61,6 +61,7 @@ enum ExecutableResolver {
             "/opt/homebrew/bin",
             "/usr/local/bin",
             "/opt/local/bin",
+            "/Applications/WezTerm.app/Contents/MacOS",
             "\(home)/.nix-profile/bin",
             "\(home)/.local/bin",
             "/run/current-system/sw/bin",
@@ -210,6 +211,9 @@ enum ExecutableResolver {
         guard base == name || base.hasPrefix(name + "-") else { return nil }
 
         let real = URL(fileURLWithPath: hint).resolvingSymlinksInPath().path
+        let realBase = (real as NSString).lastPathComponent
+        guard realBase == name || realBase.hasPrefix(name + "-") else { return nil }
+
         let isTrusted = trustedPrefixes.contains { prefix in
             real == prefix || real.hasPrefix(prefix + "/")
         }

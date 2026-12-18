@@ -59,4 +59,36 @@ import Testing
         guard FileManager.default.isExecutableFile(atPath: "/usr/bin/true") else { return }
         #expect(ExecutableResolver.isTrustedHint("/usr/bin/true", name: "tru") == nil)
     }
+
+    @Test func rejectsSymlinkWhoseTargetBasenameDoesNotMatch() throws {
+        // `/tmp/wezterm -> /usr/bin/env`: the hint's own basename matches
+        // `wezterm` and the resolved target lives under `/usr`, but the
+        // resolved target's basename (`env`) is not `wezterm`.
+        guard FileManager.default.isExecutableFile(atPath: "/usr/bin/env") else { return }
+        let dir = makeTempDir(); defer { cleanup(dir) }
+        let link = dir.appendingPathComponent("wezterm")
+        try FileManager.default.createSymbolicLink(
+            atPath: link.path,
+            withDestinationPath: "/usr/bin/env"
+        )
+        #expect(ExecutableResolver.isTrustedHint(link.path, name: "wezterm") == nil)
+    }
+
+    @Test func weztermGuiResolvesToSiblingWeztermWhenExecutable() {
+        let dir = makeTempDir(); defer { cleanup(dir) }
+        let gui = makeExecutableFile(at: dir.appendingPathComponent("wezterm-gui"))
+        // No sibling `wezterm` yet → falls back to `wezterm-gui`.
+        #expect(WezTermJumper.cliExecutable(for: gui.path) == gui.path)
+
+        // Non-executable sibling `wezterm` → still falls back to `wezterm-gui`.
+        let cli = makeNonExecutableFile(at: dir.appendingPathComponent("wezterm"))
+        #expect(WezTermJumper.cliExecutable(for: gui.path) == gui.path)
+
+        // Executable sibling `wezterm` → preferred over `wezterm-gui`.
+        makeExecutableFile(at: cli)
+        #expect(WezTermJumper.cliExecutable(for: gui.path) == cli.path)
+
+        // Already `wezterm` → returned unchanged.
+        #expect(WezTermJumper.cliExecutable(for: cli.path) == cli.path)
+    }
 }

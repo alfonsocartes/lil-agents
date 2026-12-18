@@ -14,10 +14,11 @@ struct WezTermJumper: TerminalJumper {
         // checks — it is untrusted event data), else search the common install
         // locations. The app's launchd PATH excludes Homebrew, so a bare
         // "wezterm" run via /usr/bin/env would not be found.
-        guard let exe = ExecutableResolver.resolve("wezterm", hint: target.weztermExe) else {
+        guard let resolvedExe = ExecutableResolver.resolve("wezterm", hint: target.weztermExe) else {
             NSLog("WezTermJumper: wezterm not found in PATH or standard install locations; cannot jump")
             return
         }
+        let exe = Self.cliExecutable(for: resolvedExe)
         var env = ProcessInfo.processInfo.environment
         if let socket = target.weztermSocket, !socket.isEmpty {
             env["WEZTERM_UNIX_SOCKET"] = socket
@@ -66,6 +67,17 @@ struct WezTermJumper: TerminalJumper {
             }
         }
         return nil
+    }
+
+    /// WezTerm sets `WEZTERM_EXECUTABLE` to `wezterm-gui`, which does not
+    /// implement the `cli` subcommands (`cli activate-pane`, `cli list`).
+    /// When the resolved binary is `wezterm-gui`, prefer the sibling `wezterm`
+    /// binary in the same directory if it is executable.
+    internal static func cliExecutable(for resolved: String) -> String {
+        let url = URL(fileURLWithPath: resolved)
+        guard url.lastPathComponent == "wezterm-gui" else { return resolved }
+        let sibling = url.deletingLastPathComponent().appendingPathComponent("wezterm").path
+        return FileManager.default.isExecutableFile(atPath: sibling) ? sibling : resolved
     }
 
     /// Normalizes a tty string for comparison by stripping a leading `/dev/`,
