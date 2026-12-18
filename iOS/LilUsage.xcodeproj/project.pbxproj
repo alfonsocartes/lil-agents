@@ -32,6 +32,7 @@
 		5BEF70F41331AB7CE30BE2AF /* LilUsageWidget.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 85E26B42A3E9978B050AC928 /* LilUsageWidget.appex */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 		601DB948DD24E0FE43F49E45 /* HTTPRetryAfter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 66C4B260BA91967E2EFF279B /* HTTPRetryAfter.swift */; };
 		61F52142A5EA6087BF6F356E /* SnapshotStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = FE9075071FD4893AAB8D27D0 /* SnapshotStore.swift */; };
+		A1B2C3D4E5F60718293A4B5C /* RefreshCoalescer.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F60718293A4B5D /* RefreshCoalescer.swift */; };
 		62E413041B3D5FAB783BFCA0 /* ProviderChrome.swift in Sources */ = {isa = PBXBuildFile; fileRef = 513A7EE706C68A0CD1EB6922 /* ProviderChrome.swift */; };
 		6340C59E3D85681A8AC9BC36 /* UsageCore.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = A13FD1453D5F9A2E3E292336 /* UsageCore.framework */; };
 		636B847771F14A57A4AD6F93 /* LoopbackOAuthServer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 47871D76F1450AF538DC9B32 /* LoopbackOAuthServer.swift */; };
@@ -39,7 +40,6 @@
 		694DF515E782C818BFDE0CD6 /* GrokDeviceAuth.swift in Sources */ = {isa = PBXBuildFile; fileRef = 58514AC3AAA179C68E5CF8C7 /* GrokDeviceAuth.swift */; };
 		695A838FF0C45FB63572025D /* WidgetSetupPrompt.swift in Sources */ = {isa = PBXBuildFile; fileRef = C61BE9B5EE6DD6D2876E7215 /* WidgetSetupPrompt.swift */; };
 		6EA5DAFDE01D62872B6F52A3 /* RefreshController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 245908522F4F3FAF66D42641 /* RefreshController.swift */; };
-		770171BF2F7628536085DF02 /* UsageCore.framework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = A13FD1453D5F9A2E3E292336 /* UsageCore.framework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 		7C209EB0FEB925FB549AD39B /* KeychainTokenStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 62C6C95003E6D01783DCCF0A /* KeychainTokenStore.swift */; };
 		84696B5FB7757760D758AA06 /* SafariView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 57BBD9E7FC0016849B1DBA13 /* SafariView.swift */; };
 		85AA79D2B972DED5054BB482 /* RootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B4FAF89AD87E2031F21A810A /* RootView.swift */; };
@@ -118,17 +118,6 @@
 			name = "Embed Frameworks";
 			runOnlyForDeploymentPostprocessing = 0;
 		};
-		C43AD55E6D54FD9443746DDB /* Embed Frameworks */ = {
-			isa = PBXCopyFilesBuildPhase;
-			buildActionMask = 2147483647;
-			dstPath = "";
-			dstSubfolderSpec = 10;
-			files = (
-				770171BF2F7628536085DF02 /* UsageCore.framework in Embed Frameworks */,
-			);
-			name = "Embed Frameworks";
-			runOnlyForDeploymentPostprocessing = 0;
-		};
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
@@ -189,6 +178,7 @@
 		FC3869779B61B1984D43A946 /* ClaudeUsageFetcher.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClaudeUsageFetcher.swift; sourceTree = "<group>"; };
 		FCE99DBC87B7DAB753EA9E4E /* ProviderCard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProviderCard.swift; sourceTree = "<group>"; };
 		FE9075071FD4893AAB8D27D0 /* SnapshotStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SnapshotStore.swift; sourceTree = "<group>"; };
+		A1B2C3D4E5F60718293A4B5D /* RefreshCoalescer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RefreshCoalescer.swift; sourceTree = "<group>"; };
 		"TEMP_2606E0A2-6E8F-4C07-9E87-DFB6F2614B29" /* Config.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Config.xcconfig; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
@@ -313,6 +303,7 @@
 				AB0BE5782745704819C11D5D /* PKCE.swift */,
 				B6D51EF4DB63F793160F05B8 /* ProviderKind.swift */,
 				FE9075071FD4893AAB8D27D0 /* SnapshotStore.swift */,
+				A1B2C3D4E5F60718293A4B5D /* RefreshCoalescer.swift */,
 				5E5F316CCD5F01EA851AA8D9 /* TokenParsing.swift */,
 				BFFFF58E82FFC35059ED095B /* TokenRefresh.swift */,
 				25A9988FA934ADCB5CE3AFD2 /* TokenStoring.swift */,
@@ -404,7 +395,6 @@
 				006A2EA381A66F70B7E9ADD1 /* Sources */,
 				36393F1AAA883D69A6D11654 /* Resources */,
 				1992C28ED617E218860A78DE /* Frameworks */,
-				C43AD55E6D54FD9443746DDB /* Embed Frameworks */,
 			);
 			buildRules = (
 			);
@@ -522,6 +512,7 @@
 				2A949B0DEF912816F9C6421F /* PKCE.swift in Sources */,
 				A4AD93BB954585CFD7DE72A6 /* ProviderKind.swift in Sources */,
 				61F52142A5EA6087BF6F356E /* SnapshotStore.swift in Sources */,
+				A1B2C3D4E5F60718293A4B5C /* RefreshCoalescer.swift in Sources */,
 				D734D02B97827133ABA6BFB2 /* TokenParsing.swift in Sources */,
 				4058037E2450F6E7501DBBFC /* TokenRefresh.swift in Sources */,
 				D50DA49BFCDCC0064DA5D641 /* TokenStoring.swift in Sources */,

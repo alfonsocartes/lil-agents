@@ -14,13 +14,22 @@ extension AgentTool {
         }
     }
 
+    @MainActor
+    private static var logoImageCache: [AgentTool: NSImage] = [:]
+
     /// Template NSImage of the vendor mark, or nil to fall back to `symbol`.
+    /// Cached per tool for the app lifetime so SVGs are loaded from disk at most once.
+    @MainActor
     var logoImage: NSImage? {
+        if let cached = AgentTool.logoImageCache[self] {
+            return cached
+        }
         guard let name = logoResourceName,
               let url = AgentTool.logoURL(name),
               let image = NSImage(contentsOf: url)
         else { return nil }
         image.isTemplate = true
+        AgentTool.logoImageCache[self] = image
         return image
     }
 

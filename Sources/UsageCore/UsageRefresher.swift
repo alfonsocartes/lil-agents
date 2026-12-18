@@ -32,6 +32,8 @@ public actor UsageRefresher {
     private let antigravityProvider: (any UsageProviding)?
     private let now: @Sendable () -> Date
     private let transport: @Sendable (URLRequest) async throws -> (Data, URLResponse)
+    private let refreshGate: TokenRefresh.Gate
+    private let currentSettings: (@Sendable () -> UsageSettings)?
 
     /// Test-friendly: inject `any UsageProviding` per kind. Production leaves
     /// providers nil and builds real fetchers from `TokenStoring` + `TokenParsing`.
@@ -43,7 +45,9 @@ public actor UsageRefresher {
         codexProvider: (any UsageProviding)? = nil,
         antigravityProvider: (any UsageProviding)? = nil,
         now: @escaping @Sendable () -> Date = { Date() },
-        transport: @escaping @Sendable (URLRequest) async throws -> (Data, URLResponse) = { try await URLSession.shared.data(for: $0) }
+        transport: @escaping @Sendable (URLRequest) async throws -> (Data, URLResponse) = { try await URLSession.shared.data(for: $0) },
+        refreshGate: TokenRefresh.Gate = .shared,
+        currentSettings: (@Sendable () -> UsageSettings)? = nil
     ) {
         self.snapshotStore = snapshotStore
         self.tokens = tokens
@@ -53,6 +57,8 @@ public actor UsageRefresher {
         self.antigravityProvider = antigravityProvider
         self.now = now
         self.transport = transport
+        self.refreshGate = refreshGate
+        self.currentSettings = currentSettings
     }
 
     /// Writes `enabled` onto the persisted snapshot without fetching, so
@@ -76,33 +82,106 @@ public actor UsageRefresher {
         await refreshAll(settings: settings, minAge: 0)
     }
 
+    private struct SlotOutcome: Sendable {
+        var slot: ProviderSnapshot
+        var updated: Bool
+    }
+
     public func refreshAll(settings: UsageSettings, minAge: TimeInterval = UsageRefresher.defaultMinAge) async -> UsageSnapshot {
-        let snapshot = snapshotStore.load()
+        let initial = snapshotStore.load()
         let current = now()
+        let effectiveSettings = currentSettings?() ?? settings
         async let claude = refreshSlot(
-            kind: .claude, enabled: settings.claudeEnabled, prior: snapshot.claude,
+            kind: .claude, enabled: effectiveSettings.claudeEnabled, prior: initial.claude,
             minAge: minAge, current: current
         )
         async let grok = refreshSlot(
-            kind: .grok, enabled: settings.grokEnabled, prior: snapshot.grok,
+            kind: .grok, enabled: effectiveSettings.grokEnabled, prior: initial.grok,
             minAge: minAge, current: current
         )
         async let codex = refreshSlot(
-            kind: .codex, enabled: settings.codexEnabled, prior: snapshot.codex,
+            kind: .codex, enabled: effectiveSettings.codexEnabled, prior: initial.codex,
             minAge: minAge, current: current
         )
         async let antigravity = refreshSlot(
-            kind: .antigravity, enabled: settings.antigravityEnabled, prior: snapshot.antigravity,
+            kind: .antigravity, enabled: effectiveSettings.antigravityEnabled, prior: initial.antigravity,
             minAge: minAge, current: current
         )
+        let claudeOutcome = await claude
+        let grokOutcome = await grok
+        let codexOutcome = await codex
+        let antigravityOutcome = await antigravity
+
+        let latest = snapshotStore.load()
+        let authoritative = currentSettings?()
         let result = UsageSnapshot(
-            claude: await claude,
-            grok: await grok,
-            codex: await codex,
-            antigravity: await antigravity
+            claude: mergeSlot(
+                initial: initial.claude,
+                latest: latest.claude,
+                outcome: claudeOutcome,
+                requestedEnabled: effectiveSettings.claudeEnabled,
+                authoritativeEnabled: authoritative?.claudeEnabled
+            ),
+            grok: mergeSlot(
+                initial: initial.grok,
+                latest: latest.grok,
+                outcome: grokOutcome,
+                requestedEnabled: effectiveSettings.grokEnabled,
+                authoritativeEnabled: authoritative?.grokEnabled
+            ),
+            codex: mergeSlot(
+                initial: initial.codex,
+                latest: latest.codex,
+                outcome: codexOutcome,
+                requestedEnabled: effectiveSettings.codexEnabled,
+                authoritativeEnabled: authoritative?.codexEnabled
+            ),
+            antigravity: mergeSlot(
+                initial: initial.antigravity,
+                latest: latest.antigravity,
+                outcome: antigravityOutcome,
+                requestedEnabled: effectiveSettings.antigravityEnabled,
+                authoritativeEnabled: authoritative?.antigravityEnabled
+            )
         )
-        try? snapshotStore.save(result)
+        if !Task.isCancelled || result != latest {
+            try? snapshotStore.save(result)
+        }
         return result
+    }
+
+    private func mergeSlot(
+        initial: ProviderSnapshot,
+        latest: ProviderSnapshot,
+        outcome: SlotOutcome,
+        requestedEnabled: Bool,
+        authoritativeEnabled: Bool?
+    ) -> ProviderSnapshot {
+        if authoritativeEnabled == false {
+            let base = outcome.updated ? outcome.slot : latest
+            return flagged(base, enabled: false)
+        }
+        if latest.enabled != initial.enabled {
+            if !latest.enabled {
+                let base = outcome.updated ? outcome.slot : latest
+                return flagged(base, enabled: false)
+            }
+            if outcome.updated && requestedEnabled {
+                var merged = outcome.slot
+                merged.enabled = true
+                return merged
+            }
+            return latest
+        }
+        if !outcome.updated {
+            return latest
+        }
+        if let latestAttempt = latest.lastAttemptAt,
+           let outcomeAttempt = outcome.slot.lastAttemptAt,
+           latestAttempt > outcomeAttempt {
+            return latest
+        }
+        return outcome.slot
     }
 
     private func refreshSlot(
@@ -111,19 +190,23 @@ public actor UsageRefresher {
         prior: ProviderSnapshot,
         minAge: TimeInterval,
         current: Date
-    ) async -> ProviderSnapshot {
+    ) async -> SlotOutcome {
+        if Task.isCancelled {
+            return SlotOutcome(slot: prior, updated: false)
+        }
         if !enabled {
-            return flagged(prior, enabled: false)
+            let disabled = flagged(prior, enabled: false)
+            return SlotOutcome(slot: disabled, updated: disabled != prior)
         }
 
         let raw: String?
         do {
             raw = try tokens.load(kind: kind)
         } catch {
-            return credentialsMissing(prior: prior, current: current)
+            return SlotOutcome(slot: credentialsMissing(prior: prior, current: current), updated: true)
         }
         guard let raw else {
-            return credentialsMissing(prior: prior, current: current)
+            return SlotOutcome(slot: credentialsMissing(prior: prior, current: current), updated: true)
         }
         do {
             switch kind {
@@ -133,7 +216,7 @@ public actor UsageRefresher {
             case .antigravity: _ = try TokenParsing.antigravity(raw)
             }
         } catch {
-            return credentialsMissing(prior: prior, current: current)
+            return SlotOutcome(slot: credentialsMissing(prior: prior, current: current), updated: true)
         }
 
         // User-initiated `refreshNow` (minAge 0) also drops a leftover 429
@@ -141,17 +224,20 @@ public actor UsageRefresher {
         if minAge > 0, let retryUntil = prior.retryAfterUntil, current < retryUntil {
             var slot = prior
             slot.enabled = true
-            return slot
+            return SlotOutcome(slot: slot, updated: slot != prior)
         }
         if let last = prior.lastAttemptAt, current.timeIntervalSince(last) < minAge {
             var slot = prior
             slot.enabled = true
-            return slot
+            return SlotOutcome(slot: slot, updated: slot != prior)
         }
 
         var workingRaw = raw
         if injectedProvider(for: kind) == nil {
             workingRaw = await refreshStoredTokenIfNeeded(kind: kind, raw: workingRaw, current: current)
+        }
+        if Task.isCancelled {
+            return SlotOutcome(slot: prior, updated: false)
         }
 
         let provider: any UsageProviding
@@ -161,27 +247,59 @@ public actor UsageRefresher {
             do {
                 provider = try makeFetcher(kind: kind, raw: workingRaw, current: current)
             } catch {
-                return credentialsMissing(prior: prior, current: current)
+                return SlotOutcome(slot: credentialsMissing(prior: prior, current: current), updated: true)
             }
         }
 
         do {
             let usage = try await provider.fetchUsage()
-            return ProviderSnapshot(
-                enabled: true,
-                usage: usage,
-                lastError: nil,
-                lastAttemptAt: current,
-                retryAfterUntil: nil
+            return SlotOutcome(
+                slot: ProviderSnapshot(
+                    enabled: true,
+                    usage: usage,
+                    lastError: nil,
+                    lastAttemptAt: current,
+                    retryAfterUntil: nil
+                ),
+                updated: true
             )
         } catch let error as UsageFetchError {
-            if error == .tokenExpired, injectedProvider(for: kind) == nil,
-               let retried = await retryAfterRefresh(kind: kind, raw: workingRaw, current: current) {
-                return retried
+            if Task.isCancelled {
+                return SlotOutcome(slot: prior, updated: false)
             }
-            return failed(prior: prior, error: error, current: current)
+            if error == .tokenExpired, injectedProvider(for: kind) == nil {
+                do {
+                    if let retried = try await retryAfterRefresh(kind: kind, current: current) {
+                        return SlotOutcome(slot: retried, updated: true)
+                    }
+                } catch is CancellationError {
+                    return SlotOutcome(slot: prior, updated: false)
+                } catch let retryError as UsageFetchError {
+                    if Task.isCancelled {
+                        return SlotOutcome(slot: prior, updated: false)
+                    }
+                    return SlotOutcome(slot: failed(prior: prior, error: retryError, current: current), updated: true)
+                } catch {
+                    if Task.isCancelled {
+                        return SlotOutcome(slot: prior, updated: false)
+                    }
+                    return SlotOutcome(
+                        slot: failed(prior: prior, error: .network(String(describing: error)), current: current),
+                        updated: true
+                    )
+                }
+            }
+            return SlotOutcome(slot: failed(prior: prior, error: error, current: current), updated: true)
+        } catch is CancellationError {
+            return SlotOutcome(slot: prior, updated: false)
         } catch {
-            return failed(prior: prior, error: .network(String(describing: error)), current: current)
+            if Task.isCancelled {
+                return SlotOutcome(slot: prior, updated: false)
+            }
+            return SlotOutcome(
+                slot: failed(prior: prior, error: .network(String(describing: error)), current: current),
+                updated: true
+            )
         }
     }
 
@@ -233,33 +351,27 @@ public actor UsageRefresher {
         guard TokenRefresh.needsRefresh(kind: kind, raw: raw, now: current) else { return raw }
         do {
             guard let updated = try await TokenRefresh.refresh(
-                kind: kind, raw: raw, transport: transport, now: current
+                kind: kind, tokens: tokens, transport: transport, now: current, gate: refreshGate
             ) else { return raw }
-            try tokens.save(kind: kind, raw: updated)
             return updated
         } catch {
             return raw
         }
     }
 
-    private func retryAfterRefresh(kind: ProviderKind, raw: String, current: Date) async -> ProviderSnapshot? {
-        do {
-            guard let updated = try await TokenRefresh.refresh(
-                kind: kind, raw: raw, transport: transport, now: current
-            ) else { return nil }
-            try tokens.save(kind: kind, raw: updated)
-            let provider = try makeFetcher(kind: kind, raw: updated, current: current)
-            let usage = try await provider.fetchUsage()
-            return ProviderSnapshot(
-                enabled: true,
-                usage: usage,
-                lastError: nil,
-                lastAttemptAt: current,
-                retryAfterUntil: nil
-            )
-        } catch {
-            return nil
-        }
+    private func retryAfterRefresh(kind: ProviderKind, current: Date) async throws -> ProviderSnapshot? {
+        guard let updated = try await TokenRefresh.refresh(
+            kind: kind, tokens: tokens, transport: transport, now: current, gate: refreshGate
+        ) else { return nil }
+        let provider = try makeFetcher(kind: kind, raw: updated, current: current)
+        let usage = try await provider.fetchUsage()
+        return ProviderSnapshot(
+            enabled: true,
+            usage: usage,
+            lastError: nil,
+            lastAttemptAt: current,
+            retryAfterUntil: nil
+        )
     }
 
     private func makeFetcher(kind: ProviderKind, raw: String, current: Date) throws -> any UsageProviding {

@@ -220,10 +220,12 @@ struct StatusIconLabel: View {
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        if !usageRows.isEmpty,
+        let rows = usageRows
+        if !rows.isEmpty,
            let composite = UsageMenuBarIcon.labelImage(
                attention: sessionGlyph,
-               rows: menuBarIconRows,
+               attentionKey: sessionGlyphKey,
+               rows: Self.menuBarIconRows(from: rows),
                darkAppearance: colorScheme == .dark
            ) {
             Image(nsImage: composite)
@@ -241,6 +243,15 @@ struct StatusIconLabel: View {
         }
         guard awake.isAwake else { return nil }
         return AttentionIcon.image(attention: .none, isAwake: true)
+    }
+
+    /// Stable cache key for `sessionGlyph` so `UsageMenuBarIcon.labelImage`
+    /// hits its bitmap cache across SwiftUI body re-evaluations.
+    private var sessionGlyphKey: String? {
+        if settings.sessionsEnabled {
+            return "\(store.attention)-\(awake.isAwake)"
+        }
+        return awake.isAwake ? "none-true" : nil
     }
 
     /// Usage disabled (or composite construction failed): today's exact
@@ -267,6 +278,7 @@ struct StatusIconLabel: View {
             rows.append(UsageMenuBarIcon.Row(
                 symbolName: AgentTool.claude.symbol,
                 logoImage: AgentTool.claude.logoImage,
+                logoID: AgentTool.claude.rawValue,
                 text: UsageFormatting.percentLabel(percent),
                 percent: percent,
                 dimmed: usage.claude.isDimmed
@@ -277,6 +289,7 @@ struct StatusIconLabel: View {
             rows.append(UsageMenuBarIcon.Row(
                 symbolName: AgentTool.codex.symbol,
                 logoImage: AgentTool.codex.logoImage,
+                logoID: AgentTool.codex.rawValue,
                 text: UsageFormatting.percentLabel(percent),
                 percent: percent,
                 dimmed: usage.codex.isDimmed
@@ -287,6 +300,7 @@ struct StatusIconLabel: View {
             rows.append(UsageMenuBarIcon.Row(
                 symbolName: AgentTool.grok.symbol,
                 logoImage: AgentTool.grok.logoImage,
+                logoID: AgentTool.grok.rawValue,
                 text: UsageFormatting.percentLabel(percent),
                 percent: percent,
                 dimmed: usage.grok.isDimmed
@@ -297,6 +311,7 @@ struct StatusIconLabel: View {
             rows.append(UsageMenuBarIcon.Row(
                 symbolName: AgentTool.antigravity.symbol,
                 logoImage: AgentTool.antigravity.logoImage,
+                logoID: AgentTool.antigravity.rawValue,
                 text: UsageFormatting.percentLabel(percent),
                 percent: percent,
                 dimmed: usage.antigravity.isDimmed
@@ -306,8 +321,7 @@ struct StatusIconLabel: View {
     }
 
     /// Menu bar bitmap is 21pt and only designed for 1–2 rows; keep the two highest percents (nil last).
-    private var menuBarIconRows: [UsageMenuBarIcon.Row] {
-        let rows = usageRows
+    private static func menuBarIconRows(from rows: [UsageMenuBarIcon.Row]) -> [UsageMenuBarIcon.Row] {
         guard rows.count > 2 else { return rows }
         return Array(rows.sorted { ($0.percent ?? -1) > ($1.percent ?? -1) }.prefix(2))
     }

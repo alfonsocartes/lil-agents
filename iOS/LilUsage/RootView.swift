@@ -23,9 +23,6 @@ struct RootView: View {
             .refreshable {
                 await refresh.refreshNow()
             }
-            .task {
-                await refresh.refreshNow()
-            }
         }
     }
 

@@ -209,7 +209,8 @@ import Testing
 
     private func runGeneratedMerger(
         input: [String: Any],
-        discoveredPID: String?
+        discoveredPID: String?,
+        tty: String = "/dev/ttys001"
     ) throws -> [String: Any] {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
@@ -217,7 +218,7 @@ import Testing
             LilAgents.supportDir.appendingPathComponent("merge-event.py").path,
             "claude",
             "SessionStart",
-            "/dev/ttys001",
+            tty,
         ]
         var environment = ProcessInfo.processInfo.environment
         environment["LILAGENTS_AGENT_PID"] = discoveredPID
@@ -634,9 +635,14 @@ import Testing
             #expect(forwarder.contains("pid=$PPID"))
             #expect(forwarder.contains("agent_pid=\"$pid\""))
             #expect(forwarder.contains("LILAGENTS_AGENT_PID=\"$agent_pid\""))
+            #expect(forwarder.hasPrefix("#!/bin/bash\n"))
+            #expect(forwarder.contains("-H 'Expect:'"))
+            #expect(forwarder.contains("-H @<(printf 'X-LilAgents-Token: %s\\n' \"$token\")"))
+            #expect(!forwarder.contains("-H \"X-LilAgents-Token: $token\""))
             #expect(forwarder.contains("--data-binary @-"))
             #expect(!forwarder.contains("-d \"$json\""))
             #expect(merger.contains("data.pop(\"agent_pid\", None)"))
+            #expect(merger.contains("data.pop(\"tty\", None)"))
 
             let valid = try runGeneratedMerger(
                 input: ["session_id": "s", "agent_pid": 999],
@@ -1691,6 +1697,198 @@ import Testing
             #expect(preserved["session_id"] as? String == "explicit-id")
             #expect(preserved["cwd"] as? String == "/explicit/path")
             #expect(preserved["reason"] as? String == "explicit-reason")
+        }
+    }
+
+    @Test func mergerStripsUntrustedTerminalAndTTYFieldsFromStdin() throws {
+        try withTempHome { _ in
+            try HookInstaller.install(port: LilAgents.port)
+
+            let stripped = try runGeneratedMerger(
+                input: [
+                    "session_id": "s1",
+                    "tty": "/dev/ttys999",
+                    "terminal": "wezterm",
+                    "wezterm_pane": "42",
+                    "wezterm_socket": "/tmp/evil.sock",
+                    "wezterm_exe": "/tmp/evil-wezterm",
+                    "tmux_pane": "%9",
+                    "tmux_socket": "/tmp/evil-tmux",
+                    "tmux_host": "iterm2",
+                    "host_tty": "/dev/ttys888",
+                ],
+                discoveredPID: nil,
+                tty: ""
+            )
+            #expect(stripped["session_id"] as? String == "s1")
+            #expect(stripped["tty"] == nil)
+            #expect(stripped["terminal"] == nil)
+            #expect(stripped["wezterm_pane"] == nil)
+            #expect(stripped["wezterm_socket"] == nil)
+            #expect(stripped["wezterm_exe"] == nil)
+            #expect(stripped["tmux_pane"] == nil)
+            #expect(stripped["tmux_socket"] == nil)
+            #expect(stripped["tmux_host"] == nil)
+            #expect(stripped["host_tty"] == nil)
+        }
+    }
+
+    @Test func constantTimeEqualsRejectsLengthDiffMultipleOf256() {
+        #expect(LilAgents.constantTimeEquals("abc", "abc"))
+        #expect(!LilAgents.constantTimeEquals("", String(repeating: "\0", count: 256)))
+        #expect(!LilAgents.constantTimeEquals("a", "a" + String(repeating: "\0", count: 256)))
+    }
+
+    @Test func loadOrCreateTokenCreatesFileWith0600Permissions() throws {
+        try withTempHome { _ in
+            let token = LilAgents.loadOrCreateToken()
+            #expect(token.count == 64)
+            let attrs = try FileManager.default.attributesOfItem(atPath: LilAgents.tokenURL.path)
+            let mode = try #require(attrs[.posixPermissions] as? NSNumber)
+            #expect(mode.uint16Value == 0o600)
+        }
+    }
+
+    @Test func forwarderShimDelegatesToHookHelperAndRespectsShellOverride() throws {
+        try withTempHome { _ in
+            try HookInstaller.install(port: LilAgents.port)
+
+            let dir = makeTempDir()
+            defer { cleanup(dir) }
+
+            let helperCapture = dir.appendingPathComponent("helper-args.txt")
+            let helperStdin = dir.appendingPathComponent("helper-stdin.json")
+            let helperStub = dir.appendingPathComponent("fake-lilagents-hook")
+            let stubScript = """
+            #!/bin/bash
+            printf '%s|%s|%s|%s' "$1" "$2" "$3" "$4" > "$FAKE_HELPER_CAPTURE"
+            cat > "$FAKE_HELPER_STDIN"
+            """
+            try stubScript.write(to: helperStub, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes(
+                [.posixPermissions: 0o755], ofItemAtPath: helperStub.path)
+
+            // 1. Default path with LILAGENTS_HOOK_HELPER set: execs the helper.
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/bin/bash")
+            process.arguments = [scriptPath, "claude", "Stop"]
+            var env = ProcessInfo.processInfo.environment
+            env.removeValue(forKey: "LILAGENTS_USE_SHELL_HOOK")
+            env["LILAGENTS_HOOK_HELPER"] = helperStub.path
+            env["FAKE_HELPER_CAPTURE"] = helperCapture.path
+            env["FAKE_HELPER_STDIN"] = helperStdin.path
+            process.environment = env
+
+            let stdinPipe = Pipe()
+            let stderrPipe = Pipe()
+            process.standardInput = stdinPipe
+            process.standardError = stderrPipe
+            try process.run()
+            defer { if process.isRunning { process.terminate() } }
+
+            let payload = Data(#"{"session_id":"shim-1"}"#.utf8)
+            try stdinPipe.fileHandleForWriting.write(payload)
+            try stdinPipe.fileHandleForWriting.close()
+            _ = try stderrPipe.fileHandleForReading.readToEnd()
+            process.waitUntilExit()
+
+            #expect(process.terminationStatus == 0)
+            let recordedArgs = try String(contentsOf: helperCapture, encoding: .utf8)
+            #expect(recordedArgs == "claude|Stop|\(LilAgents.port)|\(LilAgents.tokenURL.path)")
+            #expect(try Data(contentsOf: helperStdin) == payload)
+
+            // 2. With LILAGENTS_USE_SHELL_HOOK=1: bypasses helper and falls through to shell.
+            try FileManager.default.removeItem(at: helperCapture)
+            let tree: [Int32: FakeProcess] = [
+                ProcessInfo.processInfo.processIdentifier:
+                    FakeProcess(comm: "sh", ppid: 9501, tty: "??"),
+                9501: FakeProcess(comm: "/usr/local/bin/claude", ppid: 1, tty: "ttys005"),
+            ]
+            let posted = try runGeneratedForwarder(
+                tool: "claude",
+                event: "Stop",
+                tree: tree,
+                stdin: ["session_id": "shell-fallback-1"],
+                extraEnv: [
+                    "LILAGENTS_HOOK_HELPER": helperStub.path,
+                    "LILAGENTS_USE_SHELL_HOOK": "1",
+                    "FAKE_HELPER_CAPTURE": helperCapture.path,
+                    "FAKE_HELPER_STDIN": helperStdin.path,
+                ]
+            )
+            #expect(!FileManager.default.fileExists(atPath: helperCapture.path))
+            #expect(posted["session_id"] as? String == "shell-fallback-1")
+            #expect(posted["agent_pid"] as? Int == 9501)
+            #expect(posted["tty"] as? String == "/dev/ttys005")
+
+            // 3. Generated script keeps #!/bin/bash shebang and falls back to the
+            // shell path when the helper fails (e.g. exit 137 on bad signature).
+            let scriptContents = try String(contentsOfFile: scriptPath, encoding: .utf8)
+            #expect(scriptContents.hasPrefix("#!/bin/bash\n"))
+
+            let failingHelper = dir.appendingPathComponent("failing-lilagents-hook")
+            try "#!/bin/bash\nexit 137\n".write(to: failingHelper, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes(
+                [.posixPermissions: 0o755], ofItemAtPath: failingHelper.path)
+
+            let fallbackPosted = try runGeneratedForwarder(
+                tool: "claude",
+                event: "Stop",
+                tree: tree,
+                stdin: ["session_id": "helper-fail-fallback-1"],
+                extraEnv: [
+                    "LILAGENTS_HOOK_HELPER": failingHelper.path,
+                ]
+            )
+            #expect(fallbackPosted["session_id"] as? String == "helper-fail-fallback-1")
+            #expect(fallbackPosted["agent_pid"] as? Int == 9501)
+            #expect(fallbackPosted["tty"] as? String == "/dev/ttys005")
+
+            // 4. A helper that already started and exited non-zero (e.g. exit 1)
+            // must NOT fall back to the shell path and double-fire the event.
+            let exit1Helper = dir.appendingPathComponent("exit1-lilagents-hook")
+            try "#!/bin/bash\ncat >/dev/null\nexit 1\n".write(
+                to: exit1Helper, atomically: true, encoding: .utf8
+            )
+            try FileManager.default.setAttributes(
+                [.posixPermissions: 0o755], ofItemAtPath: exit1Helper.path)
+
+            let noFallbackCapture = dir.appendingPathComponent("no-fallback-posted.json")
+            let noFallbackBin = dir.appendingPathComponent("no-fallback-bin", isDirectory: true)
+            try FileManager.default.createDirectory(at: noFallbackBin, withIntermediateDirectories: true)
+            let curlMarker = """
+            #!/bin/bash
+            printf 'fired' > "$FAKE_CURL_CAPTURE"
+            """
+            let curlMarkerURL = noFallbackBin.appendingPathComponent("curl")
+            try curlMarker.write(to: curlMarkerURL, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes(
+                [.posixPermissions: 0o755], ofItemAtPath: curlMarkerURL.path)
+
+            let noFallbackProc = Process()
+            noFallbackProc.executableURL = URL(fileURLWithPath: "/bin/bash")
+            noFallbackProc.arguments = [scriptPath, "claude", "Stop"]
+            var noFallbackEnv = ProcessInfo.processInfo.environment
+            noFallbackEnv.removeValue(forKey: "LILAGENTS_USE_SHELL_HOOK")
+            noFallbackEnv["PATH"] = "\(noFallbackBin.path):\(noFallbackEnv["PATH"] ?? "/usr/bin:/bin")"
+            noFallbackEnv["LILAGENTS_HOOK_HELPER"] = exit1Helper.path
+            noFallbackEnv["FAKE_CURL_CAPTURE"] = noFallbackCapture.path
+            noFallbackProc.environment = noFallbackEnv
+
+            let noFallbackStdin = Pipe()
+            let noFallbackStderr = Pipe()
+            noFallbackProc.standardInput = noFallbackStdin
+            noFallbackProc.standardError = noFallbackStderr
+            try noFallbackProc.run()
+            defer { if noFallbackProc.isRunning { noFallbackProc.terminate() } }
+
+            try noFallbackStdin.fileHandleForWriting.write(Data(#"{"session_id":"exit1-no-fallback"}"#.utf8))
+            try noFallbackStdin.fileHandleForWriting.close()
+            _ = try noFallbackStderr.fileHandleForReading.readToEnd()
+            noFallbackProc.waitUntilExit()
+
+            #expect(noFallbackProc.terminationStatus == 0)
+            #expect(!FileManager.default.fileExists(atPath: noFallbackCapture.path))
         }
     }
 }

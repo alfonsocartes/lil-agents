@@ -15,7 +15,7 @@ struct LilUsageApp: App {
             RootView()
                 .environment(refresh)
         }
-        .onChange(of: scenePhase) { _, phase in
+        .onChange(of: scenePhase, initial: true) { _, phase in
             if phase == .active {
                 Task { await refresh.refreshAll() }
                 RefreshController.scheduleBackgroundRefresh()

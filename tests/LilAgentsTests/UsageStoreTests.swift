@@ -44,6 +44,65 @@ private final class StubUsageProvider: UsageProviding, Sendable {
     }
 }
 
+/// Suspending `UsageProviding` stub so tests can inspect `UsageStore` state
+/// while a fetch is actively in flight.
+private final class GatedUsageProvider: UsageProviding, Sendable {
+    private struct State {
+        var nextResult: Result<ProviderUsage, UsageFetchError>
+        var gate: CheckedContinuation<Void, Never>?
+        var onFetchStarted: CheckedContinuation<Void, Never>?
+        var fetchStarted = false
+    }
+
+    private let state: Mutex<State>
+
+    init(_ initialResult: Result<ProviderUsage, UsageFetchError>) {
+        state = Mutex(State(nextResult: initialResult))
+    }
+
+    func setNextResult(_ result: Result<ProviderUsage, UsageFetchError>) {
+        state.withLock { $0.nextResult = result }
+    }
+
+    func fetchUsage() async throws -> ProviderUsage {
+        await withCheckedContinuation { continuation in
+            let waiter = state.withLock { s -> CheckedContinuation<Void, Never>? in
+                s.gate = continuation
+                s.fetchStarted = true
+                let started = s.onFetchStarted
+                s.onFetchStarted = nil
+                return started
+            }
+            waiter?.resume()
+        }
+        return try state.withLock { $0.nextResult }.get()
+    }
+
+    func waitForFetchStart() async {
+        await withCheckedContinuation { continuation in
+            let alreadyStarted = state.withLock { s -> Bool in
+                if s.fetchStarted {
+                    s.fetchStarted = false
+                    return true
+                }
+                s.onFetchStarted = continuation
+                return false
+            }
+            if alreadyStarted { continuation.resume() }
+        }
+    }
+
+    func resumeFetch() {
+        let gate = state.withLock { s -> CheckedContinuation<Void, Never>? in
+            let g = s.gate
+            s.gate = nil
+            s.fetchStarted = false
+            return g
+        }
+        gate?.resume()
+    }
+}
+
 // MARK: - Test helpers
 
 private let fixedNow = Date(timeIntervalSince1970: 1_700_000_000)
@@ -313,5 +372,38 @@ private func isLoading(_ state: ProviderUsageState) -> Bool {
 
         #expect(provider.callCount == 1)
         #expect(store.claude == .available(usage))
+    }
+
+    @Test func backgroundRefreshKeepsExistingUsageVisibleInsteadOfFlickeringToLoading() async {
+        let settings = makeSettings()
+        let firstUsage = ProviderUsage(session: UsageWindow(percent: 40, resetsAt: nil), weekly: nil, fetchedAt: fixedNow)
+        let secondUsage = ProviderUsage(session: UsageWindow(percent: 55, resetsAt: nil), weekly: nil, fetchedAt: fixedNow.addingTimeInterval(300))
+        let provider = GatedUsageProvider(.success(firstUsage))
+        let store = UsageStore(
+            settings: settings,
+            claudeProvider: provider,
+            codexProvider: StubUsageProvider([]),
+            grokProvider: StubUsageProvider([]),
+            antigravityProvider: StubUsageProvider([])
+        )
+
+        // Initial load (no prior usage) shows `.loading`.
+        settings.claudeUsageEnabled = true
+        await provider.waitForFetchStart()
+        #expect(store.claude == .loading)
+
+        provider.resumeFetch()
+        await waitUntil { store.claude == .available(firstUsage) }
+        await settle()
+
+        // Background refresh with existing usage keeps `.available` visible.
+        provider.setNextResult(.success(secondUsage))
+        let refreshTask = Task { await store.refresh() }
+        await provider.waitForFetchStart()
+        #expect(store.claude == .available(firstUsage))
+
+        provider.resumeFetch()
+        await refreshTask.value
+        #expect(store.claude == .available(secondUsage))
     }
 }

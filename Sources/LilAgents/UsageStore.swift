@@ -150,12 +150,15 @@ final class UsageStore {
 
     private func performFetch(_ kind: UsageProviderKind) async {
         lastAttemptAt[kind] = now()
-        // Captured BEFORE flipping to `.loading` below — `.loading` itself
-        // carries no usage, so grabbing it after would lose the prior
-        // snapshot a failure needs to fall back to (`.stale` vs
-        // `.unavailable`).
+        // Captured BEFORE conditionally flipping to `.loading` below —
+        // `.loading` itself carries no usage, so grabbing it after would lose
+        // the prior snapshot a failure needs to fall back to (`.stale` vs
+        // `.unavailable`). Keep existing `.available`/`.stale` data visible
+        // during background refreshes so percentages don't flicker to `--`.
         let priorUsage = currentState(kind).usage
-        setState(kind, .loading)
+        if priorUsage == nil {
+            setState(kind, .loading)
+        }
         do {
             let usage = try await provider(for: kind).fetchUsage()
             // A disable that raced in while the fetch was in flight already

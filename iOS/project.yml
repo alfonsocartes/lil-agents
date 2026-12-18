@@ -82,8 +82,8 @@ targets:
       - path: Assets.xcassets
     dependencies:
       - target: UsageCore
-        embed: true
-        codeSign: true
+        embed: false
+        codeSign: false
       - sdk: WidgetKit.framework
       - sdk: SwiftUI.framework
       - sdk: AppIntents.framework

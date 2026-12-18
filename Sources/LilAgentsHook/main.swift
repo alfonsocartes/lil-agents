@@ -1,0 +1,3 @@
+import LilAgentsHookCore
+
+HookForwarder.main()

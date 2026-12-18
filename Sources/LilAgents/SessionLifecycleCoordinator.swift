@@ -49,11 +49,20 @@ final class SessionLifecycleCoordinator {
     private var sessionIDByPane: [PaneOwnerKey: String] = [:]
     private var observationByProcess: [ProcessOwnerKey: any ProcessObservation] = [:]
     private var pruneTimer: Timer?
+    /// Grace window for ignoring an out-of-order `/clear` `SessionEnd` that
+    /// arrives immediately after its paired `SessionStart` for the same
+    /// `(sessionID, pid)`.
+    private static let clearEndGraceWindow: TimeInterval = 1.0
+
     /// Ids `terminate` has ended. Grok fires an observe-only Stop after
     /// SessionEnd; dual-fire plus unordered main-actor hops can deliver it
     /// after `/new` already rebound the process. Dropped on `receive` so it
     /// cannot `apply` or `reconcileOwnership`.
     private var endedAt: [String: Date] = [:]
+    /// Most recent `SessionStart` timestamp and owning PID per session id,
+    /// used to ignore an out-of-order `SessionEnd(reason: "clear")` arriving
+    /// within `clearEndGraceWindow` for the same `(id, pid)`.
+    private var lastStartedAt: [String: (at: Date, pid: pid_t?)] = [:]
 
     /// Test seam shared conceptually with SessionStore.now. Production uses
     /// wall time; tests advance both clocks deterministically.
@@ -68,12 +77,15 @@ final class SessionLifecycleCoordinator {
     var trackedLifecycleCount: Int { lifecycleByID.count }
     var trackedPaneCount: Int { sessionIDByPane.count }
 
-    /// Retires every background row at once — what the Settings toggle calls
+    /// Hides every background row at once — what the Settings toggle calls
     /// when it is switched off, so those rows go immediately rather than
-    /// hanging around until each one happens to end.
+    /// hanging around until each one happens to end. Does **not** tombstone
+    /// ids: turning the toggle back on must accept subsequent events from
+    /// background agents that are still running.
     func dropBackgroundSessions() {
         for id in lifecycleByID.values.filter(\.isBackground).map(\.id) {
-            terminate(sessionID: id)
+            forgetLifecycle(sessionID: id)
+            store.hide(id)
         }
     }
 
@@ -200,6 +212,18 @@ final class SessionLifecycleCoordinator {
             return
         }
 
+        // `/clear` emits SessionEnd(reason: "clear") and SessionStart for the
+        // same session id from the same CLI process nearly simultaneously.
+        // Separate HTTP connections can deliver SessionStart first; ignore the
+        // paired clear SessionEnd if it arrives within the grace window for
+        // the same (id, pid) so the freshly cleared session is not torn down.
+        if event.reason == "clear",
+           let started = lastStartedAt[id],
+           started.pid == event.agent_pid,
+           now().timeIntervalSince(started.at) <= Self.clearEndGraceWindow {
+            return
+        }
+
         terminate(sessionID: id)
     }
 
@@ -250,15 +274,17 @@ final class SessionLifecycleCoordinator {
             terminate(sessionID: conflict, preserving: owner)
         }
 
+        let startedAt = now()
         store.apply(event)
         installLifecycle(Lifecycle(
             id: id,
             tool: event.agentTool,
             process: process,
             pane: pane,
-            lastSeen: now(),
+            lastSeen: startedAt,
             isBackground: isBackground
         ))
+        lastStartedAt[id] = (at: startedAt, pid: event.agent_pid)
     }
 
     /// The process bound to `pane` for `tool` — but ONLY when the event's own
@@ -386,6 +412,7 @@ final class SessionLifecycleCoordinator {
         store.pruneStale(protecting: live)
         let endedCutoff = now().addingTimeInterval(-LilAgents.staleAfter * 24)
         endedAt = endedAt.filter { $0.value >= endedCutoff }
+        lastStartedAt = lastStartedAt.filter { $0.value.at >= endedCutoff }
         let cutoff = now().addingTimeInterval(-LilAgents.staleAfter)
         let staleIDs = lifecycleByID.values.compactMap { lifecycle in
             lifecycle.process == nil && lifecycle.lastSeen < cutoff
@@ -404,6 +431,7 @@ final class SessionLifecycleCoordinator {
         preserving preservedOwner: ProcessOwnerKey? = nil
     ) {
         endedAt[id] = now()
+        lastStartedAt[id] = nil
         guard let lifecycle = lifecycleByID.removeValue(forKey: id) else {
             store.endLifecycle(id)
             return
@@ -423,6 +451,7 @@ final class SessionLifecycleCoordinator {
     }
 
     private func forgetLifecycle(sessionID id: String) {
+        lastStartedAt[id] = nil
         guard let lifecycle = lifecycleByID.removeValue(forKey: id) else { return }
         releasePane(lifecycle.pane, tool: lifecycle.tool, ownedBy: id)
         // Only processless lifecycles are forgotten by stale pruning today,

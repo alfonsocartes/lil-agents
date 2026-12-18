@@ -2,6 +2,7 @@ import Foundation
 import Network
 import Testing
 @testable import LilAgents
+@testable import LilAgentsHookCore
 
 /// Serialized so two tests never bind 54173 at once. Skip bind-again only
 /// when something else already owns the port *before* this test starts it.
@@ -124,6 +125,111 @@ import Testing
         #expect(store.sessions.isEmpty)
 
         listener.stop()
+    }
+
+    @Test func stalledConnectionsTimeOutAndDoNotLockOutListener() async {
+        guard !(await tcpConnects()) else { return }
+
+        let store = SessionStore()
+        let observer = FakeProcessExitObserver()
+        let lifecycle = SessionLifecycleCoordinator(store: store, processObserver: observer)
+        let token = "test-token"
+        let listener = EventListener(
+            lifecycle: lifecycle,
+            processResolver: DarwinProcessIdentityResolver(),
+            token: token,
+            readTimeout: 0.25
+        )
+        listener.start()
+        #expect(await waitUntil { await tcpConnects() })
+
+        // Open enough silent TCP connections to saturate `maxConnections` (16).
+        let stalled: [NWConnection] = (0..<16).map { _ in
+            let conn = NWConnection(
+                host: "127.0.0.1",
+                port: NWEndpoint.Port(rawValue: LilAgents.port)!,
+                using: .tcp
+            )
+            conn.start(queue: .global())
+            return conn
+        }
+        defer { stalled.forEach { $0.cancel() } }
+
+        // Wait until the listener accepts at least one stalled connection, then
+        // verify the read deadline evicts all of them and frees every slot.
+        _ = await waitUntil { listener.activeConnectionCount > 0 }
+        let slotsFreed = await waitUntil { listener.activeConnectionCount == 0 }
+        #expect(slotsFreed, "stalled connections should be evicted after readTimeout")
+
+        let id = "after-stalled-connections"
+        await postHook(token: token, event: "SessionStart", id: id)
+        let accepted = await waitForSession(id, in: store)
+        #expect(accepted, "listener should still accept requests after stalled connections time out")
+
+        listener.stop()
+        _ = await waitUntil { await !tcpConnects() }
+    }
+
+    @Test func stopCancelsAndClearsTrackedConnections() async {
+        guard !(await tcpConnects()) else { return }
+
+        let listener = makeListener()
+        listener.start()
+        #expect(await waitUntil { await tcpConnects() })
+
+        let stalled = NWConnection(
+            host: "127.0.0.1",
+            port: NWEndpoint.Port(rawValue: LilAgents.port)!,
+            using: .tcp
+        )
+        stalled.start(queue: .global())
+        defer { stalled.cancel() }
+
+        #expect(await waitUntil { listener.activeConnectionCount == 1 })
+        listener.stop()
+        #expect(listener.activeConnectionCount == 0)
+        _ = await waitUntil { await !tcpConnects() }
+    }
+
+    @Test func hookForwarderPostsEventToLiveListener() async throws {
+        guard !(await tcpConnects()) else { return }
+
+        let store = SessionStore()
+        let observer = FakeProcessExitObserver()
+        let lifecycle = SessionLifecycleCoordinator(store: store, processObserver: observer)
+        let token = "hook-live-token"
+        let listener = EventListener(
+            lifecycle: lifecycle,
+            processResolver: DarwinProcessIdentityResolver(),
+            token: token
+        )
+        listener.start()
+        defer { listener.stop() }
+        #expect(await waitUntil { await tcpConnects() })
+
+        let sessionID = "hook-live-post-1"
+        let stdin = try JSONSerialization.data(withJSONObject: [
+            "session_id": sessionID,
+            "cwd": "/tmp/hook-live",
+        ])
+        let payload = try #require(HookForwarder.buildPayload(
+            stdinData: stdin,
+            tool: "claude",
+            event: "SessionStart",
+            ownership: HookForwarder.Ownership(),
+            terminalInfo: HookForwarder.TerminalInfo()
+        ))
+
+        let posted = await Task.detached {
+            HookForwarder.postEvent(payload: payload, port: LilAgents.port, token: token)
+        }.value
+        #expect(posted)
+
+        let accepted = await waitForSession(sessionID, in: store)
+        #expect(accepted)
+
+        listener.stop()
+        _ = await waitUntil { await !tcpConnects() }
     }
 
     /// Polls for a session id on the main actor. The listener hands accepted

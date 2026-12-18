@@ -170,6 +170,56 @@ import Testing
         #expect(usageStart != nil)
         #expect(usageStart! <= attention!.size.width + 4 + 2)
     }
+
+    /// Dimmed logo rows must preserve ~0.4 destination alpha instead of
+    /// staying opaque (alpha 1.0) in both light and dark appearances.
+    @Test func dimmedLogoPreservesReducedPixelAlphaInLightAndDarkAppearances() {
+        let solidLogo = NSImage(size: NSSize(width: 20, height: 20), flipped: false) { rect in
+            NSColor.black.setFill()
+            rect.fill()
+            return true
+        }
+
+        for darkAppearance in [false, true] {
+            let liveRow = UsageMenuBarIcon.Row(
+                symbolName: "sparkles",
+                logoImage: solidLogo,
+                text: "62%",
+                percent: 62,
+                dimmed: false
+            )
+            let dimmedRow = UsageMenuBarIcon.Row(
+                symbolName: "sparkles",
+                logoImage: solidLogo,
+                text: "62%",
+                percent: 62,
+                dimmed: true
+            )
+
+            let liveImage = UsageMenuBarIcon.image(rows: [liveRow], darkAppearance: darkAppearance)
+            let dimmedImage = UsageMenuBarIcon.image(rows: [dimmedRow], darkAppearance: darkAppearance)
+            #expect(liveImage != nil && dimmedImage != nil)
+
+            let liveAlpha = glyphCenterAlpha(liveImage!)
+            let dimmedAlpha = glyphCenterAlpha(dimmedImage!)
+            #expect(liveAlpha != nil && dimmedAlpha != nil)
+            #expect(liveAlpha! >= 0.98)
+            #expect(abs(dimmedAlpha! - 0.4) < 0.05)
+        }
+    }
+}
+
+/// Alpha (0.0–1.0) at the center of the single-row leading glyph box.
+private func glyphCenterAlpha(_ image: NSImage) -> CGFloat? {
+    guard let rep = image.representations.first as? NSBitmapImageRep else { return nil }
+    let scale = CGFloat(rep.pixelsWide) / image.size.width
+    guard scale > 0 else { return nil }
+    // Single row: 10pt glyph box anchored at x = 0, vertically centered.
+    let centerX = Int((5.0 * scale).rounded())
+    let centerY = rep.pixelsHigh / 2
+    var pixel = [Int](repeating: 0, count: 4)
+    rep.getPixel(&pixel, atX: centerX, y: centerY)
+    return CGFloat(pixel[3]) / 255.0
 }
 
 /// First column with visible ink, in the image's point coordinate space.

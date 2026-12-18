@@ -1,4 +1,5 @@
 import AppKit
+import Synchronization
 
 /// Namespace for building the status-item label `NSImage`: the attention icon
 /// plus, when usage tracking is enabled, an iStat-Menus-style usage block —
@@ -34,6 +35,9 @@ enum UsageMenuBarIcon {
         let symbolName: String
         /// Vendor logomark, preferred over `symbolName` when present.
         var logoImage: NSImage? = nil
+        /// Stable identifier for `logoImage` (e.g. `AgentTool.rawValue`) so
+        /// equality and cache keys distinguish different provider logos.
+        var logoID: String? = nil
         /// Percent label, e.g. "62%" or "--". Kept as a separate field
         /// (rather than derived from `percent`) so `UsageFormatting` stays
         /// the single source of the "62%"/"--" phrasing.
@@ -46,11 +50,17 @@ enum UsageMenuBarIcon {
         let dimmed: Bool
 
         static func == (lhs: Row, rhs: Row) -> Bool {
-            lhs.symbolName == rhs.symbolName
-                && lhs.text == rhs.text
-                && lhs.percent == rhs.percent
-                && lhs.dimmed == rhs.dimmed
-                && (lhs.logoImage == nil) == (rhs.logoImage == nil)
+            guard lhs.symbolName == rhs.symbolName,
+                  lhs.logoID == rhs.logoID,
+                  lhs.text == rhs.text,
+                  lhs.percent == rhs.percent,
+                  lhs.dimmed == rhs.dimmed,
+                  (lhs.logoImage == nil) == (rhs.logoImage == nil)
+            else { return false }
+            if lhs.logoID == nil {
+                return lhs.logoImage === rhs.logoImage
+            }
+            return true
         }
     }
 
@@ -170,6 +180,49 @@ enum UsageMenuBarIcon {
         }
     }
 
+    // MARK: - Label bitmap cache
+
+    /// Immutable rasterized `NSImage` wrapper for Swift 6 `Mutex` storage.
+    private final class CachedImage: @unchecked Sendable {
+        let image: NSImage
+        init(_ image: NSImage) { self.image = image }
+    }
+
+    private enum AttentionCacheKey: Hashable, Sendable {
+        case none
+        case named(String)
+        case object(ObjectIdentifier)
+    }
+
+    private struct RowCacheKey: Hashable, Sendable {
+        let symbolName: String
+        let logoID: String?
+        let logoObjectID: ObjectIdentifier?
+        let text: String
+        let percentBits: UInt64?
+        let dimmed: Bool
+
+        init(_ row: Row) {
+            self.symbolName = row.symbolName
+            self.logoID = row.logoID
+            self.logoObjectID = row.logoID == nil ? row.logoImage.map(ObjectIdentifier.init) : nil
+            self.text = row.text
+            self.percentBits = row.percent?.bitPattern
+            self.dimmed = row.dimmed
+        }
+    }
+
+    private struct LabelCacheKey: Hashable, Sendable {
+        let rows: [RowCacheKey]
+        let attention: AttentionCacheKey
+        let darkAppearance: Bool
+        let scale: CGFloat
+    }
+
+    private static let rasterScale: CGFloat = 2
+    private static let maxCacheEntries = 16
+    private static let labelCache = Mutex<[LabelCacheKey: CachedImage]>([:])
+
     // MARK: - Public builders
 
     /// The full status-item label: `attention` (drawn at its natural size,
@@ -178,7 +231,12 @@ enum UsageMenuBarIcon {
     /// the attention icon — though callers should prefer using the attention
     /// image directly in that case to keep today's exact appearance.
     /// Returns nil only when there is nothing to draw at all.
-    static func labelImage(attention: NSImage?, rows: [Row], darkAppearance: Bool) -> NSImage? {
+    static func labelImage(
+        attention: NSImage?,
+        attentionKey: String? = nil,
+        rows: [Row],
+        darkAppearance: Bool
+    ) -> NSImage? {
         let attentionSize = attention?.size ?? .zero
         let metrics = Metrics.forRowCount(rows.count)
         let usageWidth = rows.isEmpty ? 0 : metrics.fixedWidth
@@ -186,9 +244,27 @@ enum UsageMenuBarIcon {
         let width = attentionSize.width + spacing + usageWidth
         guard width > 0 else { return nil }
         let height = max(attentionSize.height, rows.isEmpty ? 0 : blockHeight)
+
+        let resolvedAttentionKey: AttentionCacheKey
+        if let attention {
+            resolvedAttentionKey = attentionKey.map(AttentionCacheKey.named)
+                ?? .object(ObjectIdentifier(attention))
+        } else {
+            resolvedAttentionKey = .none
+        }
+        let cacheKey = LabelCacheKey(
+            rows: rows.map(RowCacheKey.init),
+            attention: resolvedAttentionKey,
+            darkAppearance: darkAppearance,
+            scale: rasterScale
+        )
+        if let cached = labelCache.withLock({ $0[cacheKey] }) {
+            return cached.image
+        }
+
         let baseColor: NSColor = darkAppearance ? .white : .black
 
-        return rasterized(size: NSSize(width: width, height: height)) { rect in
+        let rendered = rasterized(size: NSSize(width: width, height: height)) { rect in
             if let attention {
                 let box = NSRect(
                     x: rect.minX,
@@ -216,6 +292,16 @@ enum UsageMenuBarIcon {
                      baseColor: baseColor, darkAppearance: darkAppearance)
             }
         }
+        if let rendered {
+            let entry = CachedImage(rendered)
+            labelCache.withLock { cache in
+                if cache.count >= maxCacheEntries {
+                    cache.removeAll(keepingCapacity: true)
+                }
+                cache[cacheKey] = entry
+            }
+        }
+        return rendered
     }
 
     /// Just the usage block, without an attention icon. Returns nil for an
@@ -301,9 +387,13 @@ enum UsageMenuBarIcon {
             if let logo = row.logoImage {
                 // Draw into this 2x bitmap directly. An offscreen tint at
                 // `glyphBox` point size is 1x and looks soft here.
+                // Apply `alpha` via the logo draw's `fraction` and tint with
+                // opaque `baseColor` using `.sourceAtop`: Porter-Duff
+                // source-atop preserves destination alpha, so filling with
+                // `rowColor` after a fraction-1 draw left alpha at 1.0.
                 NSGraphicsContext.saveGraphicsState()
-                rowColor.set()
-                logo.draw(in: glyphBox, from: .zero, operation: .sourceOver, fraction: 1)
+                logo.draw(in: glyphBox, from: .zero, operation: .sourceOver, fraction: alpha)
+                baseColor.set()
                 glyphBox.fill(using: .sourceAtop)
                 NSGraphicsContext.restoreGraphicsState()
             } else if let glyph = NSImage(systemSymbolName: row.symbolName, accessibilityDescription: nil)?
@@ -319,7 +409,7 @@ enum UsageMenuBarIcon {
     /// image does, while lazily-drawn handler images empirically never
     /// appeared inside the `MenuBarExtra` label.
     private static func rasterized(size: NSSize, draw: (NSRect) -> Void) -> NSImage? {
-        let scale: CGFloat = 2
+        let scale = rasterScale
         guard let rep = NSBitmapImageRep(
             bitmapDataPlanes: nil,
             pixelsWide: Int(size.width * scale),

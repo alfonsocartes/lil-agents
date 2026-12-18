@@ -110,10 +110,25 @@ codesign -f -s "$APPLE_DEVELOPER_ID" -o runtime --timestamp \
 codesign -f -s "$APPLE_DEVELOPER_ID" -o runtime --timestamp \
     "$FW"
 codesign -f -s "$APPLE_DEVELOPER_ID" -o runtime --timestamp \
+    "$APP/Contents/Helpers/lilagents-hook"
+codesign -f -s "$APPLE_DEVELOPER_ID" -o runtime --timestamp \
     "$APP"
 
 echo "==> Verifying signature"
 codesign --verify --deep --strict --verbose=2 "$APP"
+
+echo "==> Smoke-checking entitlements and helper execution"
+ENTITLEMENTS_XML="$(codesign -d --entitlements :- "$APP" 2>/dev/null || true)"
+if echo "$ENTITLEMENTS_XML" | grep -q "keychain-access-groups" && [[ ! -f "$APP/Contents/embedded.provisionprofile" ]]; then
+    echo "error: keychain-access-groups entitlement present without embedded.provisionprofile (would fail launch with POSIX 163)" >&2
+    exit 1
+fi
+# Verify the signed helper runs without code-signature rejection (SIGKILL / 137).
+"$APP/Contents/Helpers/lilagents-hook" >/dev/null 2>&1 || helper_rc=$?
+if [[ "${helper_rc:-0}" -ge 128 ]]; then
+    echo "error: signed lilagents-hook terminated by signal (exit ${helper_rc})" >&2
+    exit 1
+fi
 
 # ---------------------------------------------------------------------------
 # 4. Notarize + staple the .app

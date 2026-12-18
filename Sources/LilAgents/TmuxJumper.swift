@@ -20,33 +20,61 @@ struct TmuxJumper: TerminalJumper {
         }
         let socketArgs: [String] = (target.tmuxSocket?.isEmpty == false) ? ["-S", target.tmuxSocket!] : []
 
-        // Resolve the pane's window (and session, for the switch-client step
-        // below) so raising the host window lands on the right place even if
-        // its client is currently attached elsewhere.
+        // Resolve the pane's window (and exact session id, avoiding tmux's
+        // session-name prefix-match behavior) so raising the host window lands
+        // on the right place even if its client is currently attached elsewhere.
         let windowID = Self.runTmux(socketArgs + ["display-message", "-p", "-t", pane, "#{window_id}"])
-        let sessionName = Self.runTmux(socketArgs + ["display-message", "-p", "-t", pane, "#{session_name}"])
+        let sessionID = Self.runTmux(socketArgs + ["display-message", "-p", "-t", pane, "#{session_id}"])
 
         Self.runTmux(socketArgs + ["select-pane", "-t", pane])
         if let windowID, !windowID.isEmpty {
             Self.runTmux(socketArgs + ["select-window", "-t", windowID])
         }
+
+        // Resolve attached client TTYs live at jump time (falling back to the
+        // captured `hostTTY` if none are currently attached to this session).
+        let liveClientTTYs: [String] = {
+            guard let sessionID, !sessionID.isEmpty,
+                  let raw = Self.runTmux(
+                      socketArgs + ["list-clients", "-t", sessionID, "-F", "#{client_tty}"],
+                      quiet: true
+                  ),
+                  !raw.isEmpty
+            else { return [] }
+            return raw
+                .split(whereSeparator: \.isNewline)
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+        }()
+
+        let clientTTY: String?
+        if let hostTTY = target.hostTTY, !hostTTY.isEmpty, liveClientTTYs.contains(hostTTY) {
+            clientTTY = hostTTY
+        } else if let liveTTY = liveClientTTYs.first {
+            clientTTY = liveTTY
+        } else if let hostTTY = target.hostTTY, !hostTTY.isEmpty {
+            clientTTY = hostTTY
+        } else {
+            clientTTY = nil
+        }
+
         // If the host client (the one we're about to raise, identified by its
         // own tty) is attached to a DIFFERENT tmux session, point it at ours
         // too. A missing/detached client here is a routine no-op, not a real
         // error, so this one is quiet on failure.
-        if let hostTTY = target.hostTTY, !hostTTY.isEmpty, let sessionName, !sessionName.isEmpty {
-            Self.runTmux(socketArgs + ["switch-client", "-c", hostTTY, "-t", sessionName], quiet: true)
+        if let clientTTY, let sessionID, !sessionID.isEmpty {
+            Self.runTmux(socketArgs + ["switch-client", "-c", clientTTY, "-t", sessionID], quiet: true)
         }
 
-        Self.raiseHost(target)
+        Self.raiseHost(target, clientTTY: clientTTY)
     }
 
     /// Best-effort: raise the GUI window hosting the tmux client. Precise
-    /// when the host is iTerm2 or Apple Terminal and we captured its window
-    /// pty (`host_tty`) — delegates to that terminal's own jumper. Otherwise
-    /// just activates the host app by name (pane focus above still applied).
-    private static func raiseHost(_ target: JumpTarget) {
-        if let hostTTY = target.hostTTY, !hostTTY.isEmpty {
+    /// when the host is iTerm2 or Apple Terminal and we have a client pty
+    /// (live or captured `host_tty`) — delegates to that terminal's own jumper.
+    /// Otherwise just activates the host app by name (pane focus above still applied).
+    private static func raiseHost(_ target: JumpTarget, clientTTY: String? = nil) {
+        if let hostTTY = clientTTY ?? target.hostTTY, !hostTTY.isEmpty {
             switch target.tmuxHost {
             case .iterm2:
                 ITermJumper.jump(tty: hostTTY)

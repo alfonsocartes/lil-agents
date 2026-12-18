@@ -20,14 +20,22 @@ enum HTTPRetryAfter {
         }
     }
 
+    static let maxRetryAfter: TimeInterval = 86_400
+
     /// `Retry-After` is either a bare delta-seconds integer OR an RFC 1123
     /// HTTP-date (e.g. `"Wed, 21 Oct 2015 07:28:00 GMT"`) — parsed as a
     /// delta from the injected `now` in the latter case.
     static func parseRetryAfter(_ header: String?, now: Date) -> TimeInterval? {
-        guard let header, !header.isEmpty else { return nil }
-        if let seconds = TimeInterval(header) { return seconds }
-        if let date = makeHTTPDateFormatter().date(from: header) {
-            return date.timeIntervalSince(now)
+        guard let trimmed = header?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty else { return nil }
+        if let seconds = TimeInterval(trimmed) {
+            guard seconds.isFinite, seconds > 0 else { return nil }
+            return min(seconds, maxRetryAfter)
+        }
+        if let date = makeHTTPDateFormatter().date(from: trimmed) {
+            let delta = date.timeIntervalSince(now)
+            guard delta.isFinite, delta > 0 else { return nil }
+            return min(delta, maxRetryAfter)
         }
         return nil
     }

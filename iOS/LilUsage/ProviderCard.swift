@@ -5,13 +5,25 @@ struct ProviderCard: View {
     let kind: ProviderKind
 
     @Environment(RefreshController.self) private var refresh
-    @State private var enabled: Bool
     @State private var showingSignIn = false
     @State private var saveFailed = false
 
     init(kind: ProviderKind) {
         self.kind = kind
-        _enabled = State(initialValue: EnabledSettings.isEnabled(kind))
+    }
+
+    private var isEnabled: Bool {
+        refresh.snapshot[kind].enabled
+    }
+
+    private var enabledBinding: Binding<Bool> {
+        Binding(
+            get: { isEnabled },
+            set: { value in
+                guard value != isEnabled else { return }
+                Task { await refresh.toggleEnabled(kind, enabled: value) }
+            }
+        )
     }
 
     var body: some View {
@@ -23,12 +35,8 @@ struct ProviderCard: View {
                 Text(ProviderChrome.title(kind))
                     .font(.headline)
                 Spacer(minLength: 8)
-                Toggle("Show in widgets", isOn: $enabled)
+                Toggle("Show in widgets", isOn: enabledBinding)
                     .labelsHidden()
-                    .onChange(of: enabled) { _, value in
-                        EnabledSettings.set(value, kind: kind)
-                        Task { await refresh.refreshNow() }
-                    }
             }
 
             if let usage = refresh.snapshot[kind].usage {
@@ -41,7 +49,7 @@ struct ProviderCard: View {
                 .opacity(refresh.snapshot[kind].lastError != nil ? 0.6 : 1)
             }
 
-            if let error = refresh.snapshot[kind].lastError, enabled, refresh.snapshot[kind].usage == nil {
+            if let error = refresh.snapshot[kind].lastError, isEnabled, refresh.snapshot[kind].usage == nil {
                 Text(ProviderChrome.errorText(error, kind: kind))
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
@@ -64,10 +72,6 @@ struct ProviderCard: View {
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .onAppear { enabled = EnabledSettings.isEnabled(kind) }
-        .onChange(of: refresh.snapshot[kind].enabled) { _, value in
-            enabled = value
-        }
         .sheet(isPresented: $showingSignIn) {
             SignInSheet(kind: kind) { raw in
                 Task { await saveRaw(raw) }
@@ -88,7 +92,6 @@ struct ProviderCard: View {
         do {
             try KeychainTokenStore().save(kind: kind, raw: raw)
             EnabledSettings.set(true, kind: kind)
-            enabled = true
             saveFailed = false
             await refresh.refreshNow()
         } catch {

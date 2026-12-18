@@ -21,6 +21,10 @@ import Foundation
 /// consent prompt for controlling Ghostty (same as iTerm2).
 struct GhosttyJumper: TerminalJumper {
     func jump(_ target: JumpTarget) {
+        guard AppleScriptSupport.isRunning(bundleIDs: [TerminalBundleIDs.ghostty]) else {
+            NSLog("GhosttyJumper: Ghostty is not running; skipping jump")
+            return
+        }
         if let tty = target.tty, !tty.isEmpty, Self.focusByTTY(tty) {
             return
         }
@@ -61,7 +65,7 @@ struct GhosttyJumper: TerminalJumper {
                         try
                             set tv to tty of tm
                         end try
-                        if tv is not "" and (tv is targetFull or tv is targetBare) then
+                        if tv is not missing value and tv is not "" and (tv is targetFull or tv is targetBare) then
                             focus tm
                             activate
                             return "focused"
@@ -138,20 +142,22 @@ struct GhosttyJumper: TerminalJumper {
                         try
                             set tv to working directory of tm
                         end try
-                        -- Resolve tv through an alias so a symlinked cwd compares
-                        -- equal to the already-resolved target. Wrapped in a
-                        -- `try` so a stale/nonexistent directory can't abort the
-                        -- scan — tv just falls back to the raw value.
-                        try
-                            set tv to POSIX path of ((POSIX file tv) as alias)
-                        end try
-                        if tv ends with "/" and tv is not "/" then
-                            set tv to text 1 thru -2 of tv
-                        end if
-                        if tv is targetPlain or tv is targetPrivate then
-                            focus tm
-                            activate
-                            return "focused"
+                        if tv is not missing value and tv is not "" then
+                            -- Resolve tv through an alias so a symlinked cwd compares
+                            -- equal to the already-resolved target. Wrapped in a
+                            -- `try` so a stale/nonexistent directory can't abort the
+                            -- scan — tv just falls back to the raw value.
+                            try
+                                set tv to POSIX path of ((POSIX file tv) as alias)
+                            end try
+                            if tv ends with "/" and tv is not "/" then
+                                set tv to text 1 thru -2 of tv
+                            end if
+                            if tv is targetPlain or tv is targetPrivate then
+                                focus tm
+                                activate
+                                return "focused"
+                            end if
                         end if
                     end repeat
                 end repeat

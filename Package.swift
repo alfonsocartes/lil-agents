@@ -4,6 +4,10 @@ import PackageDescription
 let package = Package(
     name: "LilAgents",
     platforms: [.macOS(.v26), .iOS(.v18)],
+    products: [
+        .executable(name: "LilAgents", targets: ["LilAgents"]),
+        .executable(name: "lilagents-hook", targets: ["LilAgentsHook"]),
+    ],
     dependencies: [
         // Sparkle powers in-app auto-updates (Check for Updates… + background checks).
         // macOS-only: UsageCore is the iOS-safe target and must not grow this dep.
@@ -30,12 +34,21 @@ let package = Package(
             ]
         ),
         .target(
+            name: "LilAgentsHookCore",
+            path: "Sources/LilAgentsHookCore"
+        ),
+        .executableTarget(
+            name: "LilAgentsHook",
+            dependencies: ["LilAgentsHookCore"],
+            path: "Sources/LilAgentsHook"
+        ),
+        .target(
             name: "UsageCore",
             path: "Sources/UsageCore"
         ),
         .testTarget(
             name: "LilAgentsTests",
-            dependencies: ["LilAgents"],
+            dependencies: ["LilAgents", "LilAgentsHookCore"],
             path: "tests/LilAgentsTests",
             resources: [
                 .process("../../Sources/LilAgents/Resources"),

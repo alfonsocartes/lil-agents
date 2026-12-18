@@ -178,6 +178,14 @@ final class SessionStore {
         rebuild()
     }
 
+    /// Drops a single visible row without setting a `removedAt` tombstone.
+    /// Used when hiding background sessions so toggling them back on accepts
+    /// subsequent events from agents that are still running.
+    func hide(_ id: String) {
+        guard byID.removeValue(forKey: id) != nil else { return }
+        rebuild()
+    }
+
     /// Drops visible rows without SessionEnd or dismiss tombstones. Used
     /// when session tracking is switched off so a later re-enable can
     /// accept events from a CLI that is still running, while a session that

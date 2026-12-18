@@ -20,6 +20,10 @@ struct ITermJumper: TerminalJumper {
     /// via a captured `host_tty` — the original single-terminal jump logic,
     /// unchanged.
     static func jump(tty: String) {
+        guard AppleScriptSupport.isRunning(bundleIDs: [TerminalBundleIDs.iTerm2]) else {
+            NSLog("ITermJumper: iTerm2 is not running; skipping jump")
+            return
+        }
         let escaped = AppleScriptSupport.escapeForAppleScriptString(tty)
         // Raise the matching session's window by setting its index to 1 (frontmost),
         // select the tab + session, then activate. Reading `tty of s` is wrapped in a

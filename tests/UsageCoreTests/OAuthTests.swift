@@ -237,7 +237,8 @@ import Testing
     }
 }
 
-@Suite struct CredentialBlobTests {
+@Suite(.serialized)
+struct CredentialBlobTests {
     @Test func claudeBlobRoundTripsThroughTokenParsing() throws {
         let blob = CredentialBlob.claude(OAuthTokens(accessToken: "a", refreshToken: "r", expiresAt: fixedNow))
         let creds = try TokenParsing.claude(blob)
@@ -343,5 +344,113 @@ import Testing
         )
         #expect(updated == nil)
         #expect(spy.callCount == 0)
+    }
+
+    @Test func nonRotatingRefreshPreservesRefreshTokenForClaudeCodexAndGrok() async throws {
+        // Claude: omitted refresh_token
+        let claudeRaw = CredentialBlob.claude(
+            OAuthTokens(accessToken: "c-old", refreshToken: "c-keep", expiresAt: fixedNow)
+        )
+        let claudeSpy = TransportSpy([
+            .success(status: 200, body: Data(#"{"access_token":"c-new","expires_in":3600}"#.utf8)),
+        ])
+        let claudeUpdated = try #require(await TokenRefresh.refresh(
+            kind: .claude, raw: claudeRaw, transport: claudeSpy.handle, now: fixedNow
+        ))
+        #expect(try TokenParsing.claude(claudeUpdated).accessToken == "c-new")
+        #expect(try TokenRefresh.refreshable(kind: .claude, raw: claudeUpdated).refreshToken == "c-keep")
+
+        // Codex: empty-string refresh_token
+        let codexRaw = CredentialBlob.codex(
+            OAuthTokens(accessToken: "x-old", refreshToken: "x-keep", accountID: "acct-1")
+        )
+        let codexSpy = TransportSpy([
+            .success(status: 200, body: Data(#"{"access_token":"x-new","refresh_token":""}"#.utf8)),
+        ])
+        let codexUpdated = try #require(await TokenRefresh.refresh(
+            kind: .codex, raw: codexRaw, transport: codexSpy.handle, now: fixedNow
+        ))
+        let codexCreds = try TokenParsing.codex(codexUpdated)
+        #expect(codexCreds.accessToken == "x-new")
+        #expect(codexCreds.accountID == "acct-1")
+        #expect(try TokenRefresh.refreshable(kind: .codex, raw: codexUpdated).refreshToken == "x-keep")
+
+        // Grok: omitted refresh_token
+        let grokRaw = CredentialBlob.grok(
+            OAuthTokens(accessToken: "g-old", refreshToken: "g-keep", expiresAt: fixedNow)
+        )
+        let grokSpy = TransportSpy([
+            .success(status: 200, body: Data(#"{"access_token":"g-new","expires_in":3600}"#.utf8)),
+        ])
+        let grokUpdated = try #require(await TokenRefresh.refresh(
+            kind: .grok, raw: grokRaw, transport: grokSpy.handle, now: fixedNow
+        ))
+        #expect(try TokenParsing.grok(grokUpdated, now: fixedNow) == "g-new")
+        #expect(try TokenRefresh.refreshable(kind: .grok, raw: grokUpdated, now: fixedNow).refreshToken == "g-keep")
+    }
+
+    @Test func singleFlightCoalescesConcurrentRefreshesIntoOnePost() async throws {
+        let initial = CredentialBlob.claude(
+            OAuthTokens(accessToken: "old", refreshToken: "ref-1", expiresAt: fixedNow)
+        )
+        let tokens = MemoryTokenStore([.claude: initial])
+        let spy = TransportSpy([
+            .success(status: 200, body: Data(#"{"access_token":"fresh","refresh_token":"ref-2","expires_in":3600}"#.utf8)),
+        ])
+        let slowTransport: @Sendable (URLRequest) async throws -> (Data, URLResponse) = { request in
+            try await Task.sleep(for: .milliseconds(50))
+            return try await spy.handle(request)
+        }
+
+        async let r1 = TokenRefresh.refresh(kind: .claude, tokens: tokens, transport: slowTransport, now: fixedNow)
+        async let r2 = TokenRefresh.refresh(kind: .claude, tokens: tokens, transport: slowTransport, now: fixedNow)
+        async let r3 = TokenRefresh.refresh(kind: .claude, tokens: tokens, transport: slowTransport, now: fixedNow)
+        let results = try await [r1, r2, r3]
+
+        #expect(spy.callCount == 1)
+        let first = try #require(results[0])
+        #expect(results[1] == first)
+        #expect(results[2] == first)
+        #expect(try TokenParsing.claude(first).accessToken == "fresh")
+        #expect(try tokens.load(kind: .claude) == first)
+    }
+
+    @Test func refreshMaps429And5xxWithoutTriggeringTokenExpired() async {
+        let raw = CredentialBlob.claude(
+            OAuthTokens(accessToken: "old", refreshToken: "ref-1", expiresAt: fixedNow)
+        )
+        let spy429 = TransportSpy([
+            .success(status: 429, headers: ["Retry-After": "45"], body: Data()),
+        ])
+        do {
+            _ = try await TokenRefresh.refresh(kind: .claude, raw: raw, transport: spy429.handle, now: fixedNow)
+            Issue.record("expected .rateLimited")
+        } catch let error as UsageFetchError {
+            #expect(error == .rateLimited(retryAfter: 45))
+        } catch {
+            Issue.record("wrong error \(error)")
+        }
+
+        let spy503 = TransportSpy([
+            .success(status: 503, body: Data()),
+        ])
+        do {
+            _ = try await TokenRefresh.refresh(kind: .claude, raw: raw, transport: spy503.handle, now: fixedNow)
+            Issue.record("expected .badResponse")
+        } catch let error as UsageFetchError {
+            #expect(error == .badResponse("HTTP 503"))
+        } catch {
+            Issue.record("wrong error \(error)")
+        }
+    }
+
+    @Test func httpRetryAfterRejectsInvalidValuesAndTrimsWhitespace() {
+        #expect(HTTPRetryAfter.parseRetryAfter(" 60 ", now: fixedNow) == 60)
+        #expect(HTTPRetryAfter.parseRetryAfter("NaN", now: fixedNow) == nil)
+        #expect(HTTPRetryAfter.parseRetryAfter("inf", now: fixedNow) == nil)
+        #expect(HTTPRetryAfter.parseRetryAfter("-inf", now: fixedNow) == nil)
+        #expect(HTTPRetryAfter.parseRetryAfter("-5", now: fixedNow) == nil)
+        #expect(HTTPRetryAfter.parseRetryAfter("0", now: fixedNow) == nil)
+        #expect(HTTPRetryAfter.parseRetryAfter("999999", now: fixedNow) == 86_400)
     }
 }

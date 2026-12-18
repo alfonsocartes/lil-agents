@@ -7,34 +7,69 @@ import WidgetKit
 @Observable
 final class RefreshController {
     nonisolated static let refreshTaskIdentifier = "com.wandity.lilagents.refresh"
+    private nonisolated static let sharedRefresher = UsageRefresher(
+        snapshotStore: AppGroup.snapshotStore,
+        tokens: KeychainTokenStore(),
+        currentSettings: { EnabledSettings.settings }
+    )
 
     private let refresher: UsageRefresher
+    private let coalescer = RefreshCoalescer<UsageSnapshot>()
     var snapshot: UsageSnapshot
 
     init() {
-        let store = AppGroup.snapshotStore
-        self.refresher = UsageRefresher(snapshotStore: store, tokens: KeychainTokenStore())
-        self.snapshot = store.load()
+        self.refresher = Self.sharedRefresher
+        self.snapshot = AppGroup.snapshotStore.load()
     }
 
     func refreshNow() async {
-        snapshot = await runRefresh { await refresher.refreshNow(settings: $0) }
+        await coalesceRefresh(force: true)
     }
 
     func refreshAll() async {
-        snapshot = await runRefresh { await refresher.refreshAll(settings: $0) }
+        await coalesceRefresh(force: false)
+    }
+
+    func toggleEnabled(_ kind: ProviderKind, enabled: Bool) async {
+        EnabledSettings.set(enabled, kind: kind)
+        let requiredEpoch = coalescer.bumpEpoch()
+        let before = snapshot
+        let updated = await refresher.applyEnabledFlags(EnabledSettings.settings)
+        snapshot = updated
+        if enabled {
+            await coalesceRefresh(force: true, minEpoch: requiredEpoch)
+            if snapshot == updated, updated != before {
+                WidgetCenter.shared.reloadAllTimelines()
+            }
+        } else if updated != before {
+            WidgetCenter.shared.reloadAllTimelines()
+        }
+    }
+
+    private func coalesceRefresh(force: Bool, minEpoch: UInt64 = 0) async {
+        let result = await coalescer.run(force: force, minEpoch: minEpoch) { [weak self] in
+            guard let self else { return AppGroup.snapshotStore.load() }
+            return await self.performRefresh(force: force)
+        }
+        snapshot = result
     }
 
     /// Persist the toggle first so widgets hide a provider immediately,
     /// then fetch. Handoff only auto-enables providers the user has never
     /// toggled — an explicit off is not flipped back on by a leftover token.
-    private func runRefresh(_ fetch: (UsageSettings) async -> UsageSnapshot) async -> UsageSnapshot {
+    private func performRefresh(force: Bool) async -> UsageSnapshot {
+        let before = snapshot
         importHandoffTokens()
+        let initialSettings = EnabledSettings.settings
+        snapshot = await refresher.applyEnabledFlags(initialSettings)
         let settings = EnabledSettings.settings
-        snapshot = await refresher.applyEnabledFlags(settings)
-        WidgetCenter.shared.reloadAllTimelines()
-        let result = await fetch(settings)
-        WidgetCenter.shared.reloadAllTimelines()
+        let result = force
+            ? await refresher.refreshNow(settings: settings)
+            : await refresher.refreshAll(settings: settings)
+        snapshot = result
+        if !Task.isCancelled, result != before {
+            WidgetCenter.shared.reloadAllTimelines()
+        }
         return result
     }
 
@@ -71,13 +106,12 @@ final class RefreshController {
         scheduleBackgroundRefresh()
         let box = BGTaskBox(task)
         let work = Task {
-            let refresher = UsageRefresher(
-                snapshotStore: AppGroup.snapshotStore,
-                tokens: KeychainTokenStore()
-            )
-            _ = await refresher.refreshAll(settings: EnabledSettings.settings)
-            WidgetCenter.shared.reloadAllTimelines()
-            box.complete(true)
+            let before = AppGroup.snapshotStore.load()
+            let after = await sharedRefresher.refreshAll(settings: EnabledSettings.settings)
+            if !Task.isCancelled, after != before {
+                WidgetCenter.shared.reloadAllTimelines()
+            }
+            box.complete(!Task.isCancelled)
         }
         task.expirationHandler = {
             work.cancel()

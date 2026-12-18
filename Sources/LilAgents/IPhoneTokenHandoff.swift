@@ -1,5 +1,7 @@
 import Foundation
+import Observation
 import Security
+import Synchronization
 
 /// Copies CLI credential blobs into the same iCloud Keychain items the
 /// iPhone app reads. Opt-in via Settings. Strings must match
@@ -8,9 +10,35 @@ enum IPhoneTokenHandoff {
     /// Wandity Ltd team + the iOS keychain-access-groups suffix.
     static let accessGroup = "S74M2P6469.group.com.wandity.lilagents"
 
-    @MainActor static var lastError: String?
+    /// Observable state holder so SwiftUI views (e.g. `SettingsView`) re-render
+    /// reactively when a background handoff sync updates `lastError`.
+    @MainActor
+    @Observable
+    final class State {
+        var lastError: String?
+    }
 
-    enum SyncAction: Equatable {
+    @MainActor static let state = State()
+
+    @MainActor static var lastError: String? {
+        get { state.lastError }
+        set { state.lastError = newValue }
+    }
+
+    private static let syncGenerationStorage = Mutex<UInt64>(0)
+
+    private static func currentGeneration() -> UInt64 {
+        syncGenerationStorage.withLock { $0 }
+    }
+
+    private static func advanceGeneration() -> UInt64 {
+        syncGenerationStorage.withLock { value in
+            value &+= 1
+            return value
+        }
+    }
+
+    enum SyncAction: Equatable, Sendable {
         case skip
         case upsert(String)
     }
@@ -27,19 +55,54 @@ enum IPhoneTokenHandoff {
 
     @MainActor
     static func sync(enabled: Bool) {
-        lastError = nil
+        let generation = advanceGeneration()
+        state.lastError = nil
+
+        // Short-circuit BEFORE reading any CLI credentials or spawning
+        // `/usr/bin/security`, so disabling the toggle or running Uninstaller
+        // never touches credentials or launches a subprocess.
+        guard enabled else { return }
+
+        Task.detached(priority: .utility) {
+            let errorMessage = performSync(
+                enabled: true,
+                shouldContinue: { currentGeneration() == generation }
+            )
+            await MainActor.run {
+                guard currentGeneration() == generation else { return }
+                state.lastError = errorMessage
+            }
+        }
+    }
+
+    /// Synchronous handoff pass executed off the main actor. Exposed internally
+    /// with injectable seams so unit tests can verify the disabled
+    /// short-circuit and mid-sync cancellation without touching disk or Keychain.
+    internal static func performSync(
+        enabled: Bool,
+        shouldContinue: () -> Bool = { true },
+        readBlob: (String) -> String? = readCLIBlob,
+        saveBlob: (String, String) throws -> Void = save
+    ) -> String? {
+        guard enabled, shouldContinue() else { return nil }
+        var errorMessage: String?
         for name in ["claude", "grok", "codex", "antigravity"] {
-            switch action(enabled: enabled, cliBlob: readCLIBlob(name)) {
+            guard shouldContinue() else { return nil }
+            let blob = readBlob(name)
+            guard shouldContinue() else { return nil }
+            switch action(enabled: enabled, cliBlob: blob) {
             case .skip:
                 continue
             case .upsert(let raw):
+                guard shouldContinue() else { return nil }
                 do {
-                    try save(name, raw: raw)
+                    try saveBlob(name, raw)
                 } catch {
-                    lastError = "Couldn’t write to iCloud Keychain. Use a signed lil agents build (not `swift run`) and turn on iCloud Keychain for this Mac."
+                    errorMessage = "Couldn’t write to iCloud Keychain. Use a signed lil agents build (not `swift run`) and turn on iCloud Keychain for this Mac."
                 }
             }
         }
+        return errorMessage
     }
 
     private static func readCLIBlob(_ name: String) -> String? {
@@ -81,15 +144,58 @@ enum IPhoneTokenHandoff {
         process.arguments = ["find-generic-password", "-w", "-s", "Claude Code-credentials"]
         let stdout = Pipe()
         process.standardOutput = stdout
-        process.standardError = Pipe()
+        process.standardError = FileHandle.nullDevice
         do { try process.run() } catch { return nil }
-        process.waitUntilExit()
-        guard process.terminationStatus == 0 else { return nil }
+
+        // Watchdog: bound the wait so a hung `security` subprocess can never
+        // deadlock the background handoff task.
+        let timedOut = Mutex(false)
+        let timeout = DispatchWorkItem {
+            if process.isRunning {
+                timedOut.withLock { $0 = true }
+                process.terminate()
+            }
+        }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 5, execute: timeout)
+        defer { timeout.cancel() }
+
+        // Drain stdout BEFORE waitUntilExit() so a >64KB blob cannot fill the
+        // pipe buffer and deadlock the child.
         let data = stdout.fileHandleForReading.readDataToEndOfFile()
-        let text = String(data: data, encoding: .utf8)?
+        process.waitUntilExit()
+        guard !timedOut.withLock({ $0 }), process.terminationStatus == 0 else { return nil }
+        return decodeKeychainOutput(data)
+    }
+
+    /// Parses stdout from `security find-generic-password -w`, hex-decoding
+    /// when `security` falls back to a hex dump for non-printable payloads
+    /// (matching `ClaudeUsageFetcher.defaultKeychainRead()`).
+    internal static func decodeKeychainOutput(_ data: Data) -> String? {
+        let trimmed = String(data: data, encoding: .utf8)?
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let text, !text.isEmpty else { return nil }
-        return text
+        guard let trimmed, !trimmed.isEmpty else { return nil }
+        if !trimmed.hasPrefix("{"), trimmed.allSatisfy({ $0.isHexDigit }) {
+            guard let decoded = hexDecode(trimmed),
+                  let text = String(data: decoded, encoding: .utf8)?
+                      .trimmingCharacters(in: .whitespacesAndNewlines),
+                  !text.isEmpty
+            else { return nil }
+            return text
+        }
+        return trimmed
+    }
+
+    private static func hexDecode(_ hex: String) -> Data? {
+        guard hex.count.isMultiple(of: 2) else { return nil }
+        var data = Data(capacity: hex.count / 2)
+        var index = hex.startIndex
+        while index < hex.endIndex {
+            let nextIndex = hex.index(index, offsetBy: 2)
+            guard let byte = UInt8(hex[index..<nextIndex], radix: 16) else { return nil }
+            data.append(byte)
+            index = nextIndex
+        }
+        return data
     }
 
     private static func save(_ name: String, raw: String) throws {

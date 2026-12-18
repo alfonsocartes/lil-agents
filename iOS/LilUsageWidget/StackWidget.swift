@@ -19,6 +19,12 @@ struct StackWidget: Widget {
 
 struct StackWidgetView: View {
     let entry: StackEntry
+    @Environment(\.widgetFamily) private var family
+
+    private static let mediumGridColumns = [
+        GridItem(.flexible(), spacing: 10, alignment: .top),
+        GridItem(.flexible(), spacing: 10, alignment: .top),
+    ]
 
     private var enabledKinds: [ProviderKind] {
         // Snapshot `enabled` is written atomically with usage; don't wait
@@ -33,8 +39,18 @@ struct StackWidgetView: View {
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if family == .systemMedium, enabledKinds.count >= 3 {
+            LazyVGrid(columns: Self.mediumGridColumns, alignment: .leading, spacing: 8) {
+                ForEach(enabledKinds, id: \.self) { kind in
+                    ProviderUsageBody(
+                        kind: kind,
+                        snapshot: entry.snapshot[kind],
+                        compact: true
+                    )
+                }
+            }
         } else {
-            VStack(alignment: .leading, spacing: enabledKinds.count >= 4 ? 4 : 8) {
+            VStack(alignment: .leading, spacing: verticalSpacing) {
                 ForEach(enabledKinds, id: \.self) { kind in
                     ProviderUsageBody(
                         kind: kind,
@@ -44,5 +60,12 @@ struct StackWidgetView: View {
                 }
             }
         }
+    }
+
+    private var verticalSpacing: CGFloat {
+        if family == .systemMedium {
+            return 6
+        }
+        return enabledKinds.count >= 4 ? 4 : 8
     }
 }

@@ -49,17 +49,37 @@ final class AppServices {
     /// consume its one-shot first-launch prompt.
     let loginItem = LoginItemController()
 
+    /// Coalesces back-to-back `onRefreshCompleted` callbacks from a 4-provider
+    /// poll cycle into a single background handoff sync.
+    private var tokenHandoffDebounceTask: Task<Void, Never>?
+
     init() {
         usage = UsageStore(settings: settings)
         overlay = OverlayController(store: store, usage: usage)
-        settings.onShareTokensWithIPhoneChange = { enabled in
+        settings.onShareTokensWithIPhoneChange = { [weak self] enabled in
+            self?.tokenHandoffDebounceTask?.cancel()
+            self?.tokenHandoffDebounceTask = nil
             IPhoneTokenHandoff.sync(enabled: enabled)
         }
-        usage.onRefreshCompleted = { [settings] in
-            guard settings.shareTokensWithIPhone else { return }
-            IPhoneTokenHandoff.sync(enabled: true)
+        usage.onRefreshCompleted = { [weak self] in
+            self?.scheduleTokenHandoffSync()
         }
         if settings.shareTokensWithIPhone {
+            IPhoneTokenHandoff.sync(enabled: true)
+        }
+    }
+
+    private func scheduleTokenHandoffSync() {
+        guard settings.shareTokensWithIPhone else { return }
+        tokenHandoffDebounceTask?.cancel()
+        tokenHandoffDebounceTask = Task { @MainActor [weak self] in
+            do {
+                try await Task.sleep(for: .milliseconds(500))
+            } catch {
+                return
+            }
+            guard let self, !Task.isCancelled, self.settings.shareTokensWithIPhone else { return }
+            self.tokenHandoffDebounceTask = nil
             IPhoneTokenHandoff.sync(enabled: true)
         }
     }

@@ -1,5 +1,7 @@
 import AppKit
+import Darwin
 import ServiceManagement
+import Synchronization
 
 /// Fully reverses lil agents' footprint on the machine: CLI hooks, the
 /// launch-at-login registration, the stay-awake sudoers rule (and the
@@ -11,11 +13,17 @@ import ServiceManagement
 /// steps, so a partially-broken install can still be cleaned up.
 @MainActor
 enum Uninstaller {
-    private struct ProcessResult {
+    private struct ProcessResult: Sendable {
         let status: Int32
         let stdout: String
         let stderr: String
     }
+
+    private static var isRunning = false
+    private static let processQueue = DispatchQueue(
+        label: "com.lilagents.uninstaller-process",
+        qos: .utility
+    )
 
     private static let pmsetPath = "/usr/bin/pmset"
     private static let sudoersPath = "/etc/sudoers.d/lilagents"
@@ -30,11 +38,18 @@ enum Uninstaller {
     /// owned by SwiftUI now (a `.confirmationDialog` in Settings), so this is
     /// only ever called after the user has confirmed.
     static func performUninstall() {
+        guard !isRunning else { return }
+        isRunning = true
+        Task { @MainActor in
+            defer { isRunning = false }
+            await performUninstallAsync()
+        }
+    }
+
+    private static func performUninstallAsync() async {
         var issues: [String] = []
 
-        Task { @MainActor in
-            IPhoneTokenHandoff.sync(enabled: false)
-        }
+        IPhoneTokenHandoff.sync(enabled: false)
 
         do {
             try HookInstaller.uninstall()
@@ -51,7 +66,7 @@ enum Uninstaller {
             // report a failure that isn't one.
             let status = SMAppService.mainApp.status
             if status == .enabled || status == .requiresApproval {
-                try SMAppService.mainApp.unregister()
+                try await SMAppService.mainApp.unregister()
             }
         } catch {
             let message = "Failed to remove login item: \(error.localizedDescription)"
@@ -59,7 +74,7 @@ enum Uninstaller {
             issues.append(message)
         }
 
-        if let message = revertStayAwake() {
+        if let message = await revertStayAwake() {
             NSLog("Uninstaller: \(message)")
             issues.append(message)
         }
@@ -99,11 +114,11 @@ enum Uninstaller {
     /// AppleScript "with administrator privileges" prompt covering all of it).
     /// Idempotent: does nothing (and prompts nothing) if none is present.
     /// Returns a non-nil message on failure.
-    private static func revertStayAwake() -> String? {
+    private static func revertStayAwake() async -> String? {
         let existingSudoersPaths = [sudoersPath, legacySudoersPath].filter {
             FileManager.default.fileExists(atPath: $0)
         }
-        let isAwake = readSleepDisabled()
+        let isAwake = await readSleepDisabled()
         guard !existingSudoersPaths.isEmpty || isAwake else { return nil }
 
         var commands: [String] = []
@@ -118,7 +133,7 @@ enum Uninstaller {
             .replacingOccurrences(of: "\"", with: "\\\"")
         let script = "do shell script \"\(escaped)\" with administrator privileges"
 
-        let result = runProcess("/usr/bin/osascript", ["-e", script])
+        let result = await runProcessAsync("/usr/bin/osascript", ["-e", script])
         guard result.status == 0 else {
             return "Failed to revert stay-awake settings: \(result.stderr.isEmpty ? "cancelled or failed" : result.stderr)"
         }
@@ -151,8 +166,8 @@ enum Uninstaller {
     // MARK: - State + process helpers (mirrors StayAwakeController's mechanism)
 
     /// Parses `pmset -g` for a `SleepDisabled  1` (or `0`/absent) line.
-    private static func readSleepDisabled() -> Bool {
-        let result = runProcess(pmsetPath, ["-g"])
+    private static func readSleepDisabled() async -> Bool {
+        let result = await runProcessAsync(pmsetPath, ["-g"])
         guard result.status == 0 else { return false }
         for line in result.stdout.split(separator: "\n") {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
@@ -163,7 +178,15 @@ enum Uninstaller {
         return false
     }
 
-    private static func runProcess(_ path: String, _ args: [String]) -> ProcessResult {
+    private static func runProcessAsync(_ path: String, _ args: [String]) async -> ProcessResult {
+        await withCheckedContinuation { continuation in
+            processQueue.async {
+                continuation.resume(returning: runProcess(path, args))
+            }
+        }
+    }
+
+    nonisolated private static func runProcess(_ path: String, _ args: [String]) -> ProcessResult {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: path)
         process.arguments = args
@@ -178,14 +201,43 @@ enum Uninstaller {
         } catch {
             return ProcessResult(status: -1, stdout: "", stderr: error.localizedDescription)
         }
-        process.waitUntilExit()
 
+        let errFD = errPipe.fileHandleForReading.fileDescriptor
+        let errBox = Mutex<Data>(Data())
+        let group = DispatchGroup()
+        group.enter()
+        DispatchQueue.global(qos: .utility).async {
+            let data = readAll(fd: errFD)
+            errBox.withLock { $0 = data }
+            group.leave()
+        }
         let outData = outPipe.fileHandleForReading.readDataToEndOfFile()
-        let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+        group.wait()
+        process.waitUntilExit()
+        let errData = withExtendedLifetime(errPipe) {
+            errBox.withLock { $0 }
+        }
+
         return ProcessResult(
             status: process.terminationStatus,
             stdout: String(data: outData, encoding: .utf8) ?? "",
             stderr: String(data: errData, encoding: .utf8) ?? ""
         )
+    }
+
+    nonisolated private static func readAll(fd: Int32) -> Data {
+        var data = Data()
+        var buffer = [UInt8](repeating: 0, count: 4096)
+        while true {
+            let n = Darwin.read(fd, &buffer, buffer.count)
+            if n > 0 {
+                data.append(buffer, count: n)
+            } else if n == -1 && errno == EINTR {
+                continue
+            } else {
+                break
+            }
+        }
+        return data
     }
 }
