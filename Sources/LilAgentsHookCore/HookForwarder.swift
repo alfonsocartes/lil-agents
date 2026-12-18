@@ -579,12 +579,40 @@ public enum HookForwarder {
         addr.sin_port = port.bigEndian
         guard inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr) == 1 else { return false }
 
+        let flags = Darwin.fcntl(fd, F_GETFL)
+        guard flags != -1, Darwin.fcntl(fd, F_SETFL, flags | O_NONBLOCK) != -1 else {
+            return false
+        }
+
         let connected = withUnsafePointer(to: &addr) { ptr in
             ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
                 Darwin.connect(fd, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
             }
         }
-        guard connected == 0 else { return false }
+        if connected != 0 {
+            guard errno == EINPROGRESS else { return false }
+            let deadline = ProcessInfo.processInfo.systemUptime + 2.0
+            while true {
+                let remaining = deadline - ProcessInfo.processInfo.systemUptime
+                let remainingMs = Int32(max(0, min(2000, ceil(remaining * 1000))))
+                var pfd = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
+                let pollResult = Darwin.poll(&pfd, 1, remainingMs)
+                if pollResult == -1 && errno == EINTR {
+                    if remainingMs == 0 { return false }
+                    continue
+                }
+                guard pollResult > 0 else { return false }
+                break
+            }
+            var soErr: Int32 = 0
+            var soErrLen = socklen_t(MemoryLayout<Int32>.size)
+            guard getsockopt(fd, SOL_SOCKET, SO_ERROR, &soErr, &soErrLen) == 0,
+                  soErr == 0 else {
+                return false
+            }
+        }
+
+        guard Darwin.fcntl(fd, F_SETFL, flags) != -1 else { return false }
 
         let header =
             "POST /event HTTP/1.1\r\n" +

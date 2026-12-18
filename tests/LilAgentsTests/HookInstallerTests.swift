@@ -1843,6 +1843,52 @@ import Testing
             #expect(fallbackPosted["session_id"] as? String == "helper-fail-fallback-1")
             #expect(fallbackPosted["agent_pid"] as? Int == 9501)
             #expect(fallbackPosted["tty"] as? String == "/dev/ttys005")
+
+            // 4. A helper that already started and exited non-zero (e.g. exit 1)
+            // must NOT fall back to the shell path and double-fire the event.
+            let exit1Helper = dir.appendingPathComponent("exit1-lilagents-hook")
+            try "#!/bin/bash\ncat >/dev/null\nexit 1\n".write(
+                to: exit1Helper, atomically: true, encoding: .utf8
+            )
+            try FileManager.default.setAttributes(
+                [.posixPermissions: 0o755], ofItemAtPath: exit1Helper.path)
+
+            let noFallbackCapture = dir.appendingPathComponent("no-fallback-posted.json")
+            let noFallbackBin = dir.appendingPathComponent("no-fallback-bin", isDirectory: true)
+            try FileManager.default.createDirectory(at: noFallbackBin, withIntermediateDirectories: true)
+            let curlMarker = """
+            #!/bin/bash
+            printf 'fired' > "$FAKE_CURL_CAPTURE"
+            """
+            let curlMarkerURL = noFallbackBin.appendingPathComponent("curl")
+            try curlMarker.write(to: curlMarkerURL, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes(
+                [.posixPermissions: 0o755], ofItemAtPath: curlMarkerURL.path)
+
+            let noFallbackProc = Process()
+            noFallbackProc.executableURL = URL(fileURLWithPath: "/bin/bash")
+            noFallbackProc.arguments = [scriptPath, "claude", "Stop"]
+            var noFallbackEnv = ProcessInfo.processInfo.environment
+            noFallbackEnv.removeValue(forKey: "LILAGENTS_USE_SHELL_HOOK")
+            noFallbackEnv["PATH"] = "\(noFallbackBin.path):\(noFallbackEnv["PATH"] ?? "/usr/bin:/bin")"
+            noFallbackEnv["LILAGENTS_HOOK_HELPER"] = exit1Helper.path
+            noFallbackEnv["FAKE_CURL_CAPTURE"] = noFallbackCapture.path
+            noFallbackProc.environment = noFallbackEnv
+
+            let noFallbackStdin = Pipe()
+            let noFallbackStderr = Pipe()
+            noFallbackProc.standardInput = noFallbackStdin
+            noFallbackProc.standardError = noFallbackStderr
+            try noFallbackProc.run()
+            defer { if noFallbackProc.isRunning { noFallbackProc.terminate() } }
+
+            try noFallbackStdin.fileHandleForWriting.write(Data(#"{"session_id":"exit1-no-fallback"}"#.utf8))
+            try noFallbackStdin.fileHandleForWriting.close()
+            _ = try noFallbackStderr.fileHandleForReading.readToEnd()
+            noFallbackProc.waitUntilExit()
+
+            #expect(noFallbackProc.terminationStatus == 0)
+            #expect(!FileManager.default.fileExists(atPath: noFallbackCapture.path))
         }
     }
 }

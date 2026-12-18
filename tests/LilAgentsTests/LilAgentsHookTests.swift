@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import Synchronization
 import Testing
 @testable import LilAgentsHookCore
 
@@ -248,5 +249,119 @@ import Testing
         let candidates = HookForwarder.processCandidateBasenames(pid: pid, info: info)
         #expect(candidates.first == "claude")
         #expect(candidates.contains("sleep"))
+    }
+
+    @Test func postEventSucceedsAgainstLiveSocketAndFailsFastOnRefusedPort() throws {
+        // 1. Live loopback TCP socket receives the POST request and returns 200.
+        let listenFD = Darwin.socket(AF_INET, SOCK_STREAM, 0)
+        try #require(listenFD >= 0)
+        defer { Darwin.close(listenFD) }
+
+        var reuse: Int32 = 1
+        _ = setsockopt(listenFD, SOL_SOCKET, SO_REUSEADDR, &reuse, socklen_t(MemoryLayout<Int32>.size))
+
+        var bindAddr = sockaddr_in()
+        bindAddr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        bindAddr.sin_family = sa_family_t(AF_INET)
+        bindAddr.sin_port = 0
+        try #require(inet_pton(AF_INET, "127.0.0.1", &bindAddr.sin_addr) == 1)
+
+        let bindResult = withUnsafePointer(to: &bindAddr) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
+                Darwin.bind(listenFD, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        try #require(bindResult == 0)
+        try #require(Darwin.listen(listenFD, 1) == 0)
+
+        var boundAddr = sockaddr_in()
+        var boundLen = socklen_t(MemoryLayout<sockaddr_in>.size)
+        let nameResult = withUnsafeMutablePointer(to: &boundAddr) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
+                Darwin.getsockname(listenFD, sa, &boundLen)
+            }
+        }
+        try #require(nameResult == 0)
+        let livePort = UInt16(bigEndian: boundAddr.sin_port)
+
+        let payload = Data(#"{"tool":"claude","event":"Stop"}"#.utf8)
+        let received = Mutex<Data>(Data())
+        let serverDone = DispatchSemaphore(value: 0)
+        let expectedBodyLength = payload.count
+
+        DispatchQueue.global(qos: .userInitiated).async {
+            defer { serverDone.signal() }
+            let clientFD = Darwin.accept(listenFD, nil, nil)
+            guard clientFD >= 0 else { return }
+            defer { Darwin.close(clientFD) }
+
+            var timeout = timeval(tv_sec: 2, tv_usec: 0)
+            _ = setsockopt(clientFD, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
+
+            var buf = [UInt8](repeating: 0, count: 4096)
+            var requestData = Data()
+            let separator = Data("\r\n\r\n".utf8)
+            while true {
+                let n = Darwin.recv(clientFD, &buf, buf.count, 0)
+                if n > 0 {
+                    requestData.append(buf, count: n)
+                    if let headerEnd = requestData.range(of: separator)?.upperBound,
+                       requestData.count - headerEnd >= expectedBodyLength {
+                        break
+                    }
+                } else if n == -1 && errno == EINTR {
+                    continue
+                } else {
+                    break
+                }
+            }
+            received.withLock { $0 = requestData }
+
+            let response = Data("HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".utf8)
+            _ = response.withUnsafeBytes { raw in
+                guard let base = raw.baseAddress else { return }
+                _ = Darwin.send(clientFD, base, raw.count, 0)
+            }
+        }
+
+        let posted = HookForwarder.postEvent(payload: payload, port: livePort, token: "secret-tok")
+        #expect(posted)
+        #expect(serverDone.wait(timeout: .now() + 2) == .success)
+
+        let requestText = String(data: received.withLock { $0 }, encoding: .utf8) ?? ""
+        #expect(requestText.contains("POST /event HTTP/1.1\r\n"))
+        #expect(requestText.contains("X-LilAgents-Token: secret-tok\r\n"))
+        #expect(requestText.hasSuffix(#"{"tool":"claude","event":"Stop"}"#))
+
+        // 2. Refused port fails fast.
+        let closedFD = Darwin.socket(AF_INET, SOCK_STREAM, 0)
+        try #require(closedFD >= 0)
+        var closedAddr = sockaddr_in()
+        closedAddr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        closedAddr.sin_family = sa_family_t(AF_INET)
+        closedAddr.sin_port = 0
+        try #require(inet_pton(AF_INET, "127.0.0.1", &closedAddr.sin_addr) == 1)
+        let closedBind = withUnsafePointer(to: &closedAddr) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
+                Darwin.bind(closedFD, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        try #require(closedBind == 0)
+        var resolvedClosed = sockaddr_in()
+        var resolvedClosedLen = socklen_t(MemoryLayout<sockaddr_in>.size)
+        let closedName = withUnsafeMutablePointer(to: &resolvedClosed) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
+                Darwin.getsockname(closedFD, sa, &resolvedClosedLen)
+            }
+        }
+        try #require(closedName == 0)
+        let closedPort = UInt16(bigEndian: resolvedClosed.sin_port)
+        Darwin.close(closedFD)
+
+        let start = ProcessInfo.processInfo.systemUptime
+        let refusedResult = HookForwarder.postEvent(payload: payload, port: closedPort, token: "secret-tok")
+        let elapsed = ProcessInfo.processInfo.systemUptime - start
+        #expect(!refusedResult)
+        #expect(elapsed < 1.5)
     }
 }

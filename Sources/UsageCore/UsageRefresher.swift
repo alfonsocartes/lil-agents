@@ -33,6 +33,7 @@ public actor UsageRefresher {
     private let now: @Sendable () -> Date
     private let transport: @Sendable (URLRequest) async throws -> (Data, URLResponse)
     private let refreshGate: TokenRefresh.Gate
+    private let currentSettings: (@Sendable () -> UsageSettings)?
 
     /// Test-friendly: inject `any UsageProviding` per kind. Production leaves
     /// providers nil and builds real fetchers from `TokenStoring` + `TokenParsing`.
@@ -45,7 +46,8 @@ public actor UsageRefresher {
         antigravityProvider: (any UsageProviding)? = nil,
         now: @escaping @Sendable () -> Date = { Date() },
         transport: @escaping @Sendable (URLRequest) async throws -> (Data, URLResponse) = { try await URLSession.shared.data(for: $0) },
-        refreshGate: TokenRefresh.Gate = .shared
+        refreshGate: TokenRefresh.Gate = .shared,
+        currentSettings: (@Sendable () -> UsageSettings)? = nil
     ) {
         self.snapshotStore = snapshotStore
         self.tokens = tokens
@@ -56,6 +58,7 @@ public actor UsageRefresher {
         self.now = now
         self.transport = transport
         self.refreshGate = refreshGate
+        self.currentSettings = currentSettings
     }
 
     /// Writes `enabled` onto the persisted snapshot without fetching, so
@@ -87,20 +90,21 @@ public actor UsageRefresher {
     public func refreshAll(settings: UsageSettings, minAge: TimeInterval = UsageRefresher.defaultMinAge) async -> UsageSnapshot {
         let initial = snapshotStore.load()
         let current = now()
+        let effectiveSettings = currentSettings?() ?? settings
         async let claude = refreshSlot(
-            kind: .claude, enabled: settings.claudeEnabled, prior: initial.claude,
+            kind: .claude, enabled: effectiveSettings.claudeEnabled, prior: initial.claude,
             minAge: minAge, current: current
         )
         async let grok = refreshSlot(
-            kind: .grok, enabled: settings.grokEnabled, prior: initial.grok,
+            kind: .grok, enabled: effectiveSettings.grokEnabled, prior: initial.grok,
             minAge: minAge, current: current
         )
         async let codex = refreshSlot(
-            kind: .codex, enabled: settings.codexEnabled, prior: initial.codex,
+            kind: .codex, enabled: effectiveSettings.codexEnabled, prior: initial.codex,
             minAge: minAge, current: current
         )
         async let antigravity = refreshSlot(
-            kind: .antigravity, enabled: settings.antigravityEnabled, prior: initial.antigravity,
+            kind: .antigravity, enabled: effectiveSettings.antigravityEnabled, prior: initial.antigravity,
             minAge: minAge, current: current
         )
         let claudeOutcome = await claude
@@ -109,30 +113,35 @@ public actor UsageRefresher {
         let antigravityOutcome = await antigravity
 
         let latest = snapshotStore.load()
+        let authoritative = currentSettings?()
         let result = UsageSnapshot(
             claude: mergeSlot(
                 initial: initial.claude,
                 latest: latest.claude,
                 outcome: claudeOutcome,
-                requestedEnabled: settings.claudeEnabled
+                requestedEnabled: effectiveSettings.claudeEnabled,
+                authoritativeEnabled: authoritative?.claudeEnabled
             ),
             grok: mergeSlot(
                 initial: initial.grok,
                 latest: latest.grok,
                 outcome: grokOutcome,
-                requestedEnabled: settings.grokEnabled
+                requestedEnabled: effectiveSettings.grokEnabled,
+                authoritativeEnabled: authoritative?.grokEnabled
             ),
             codex: mergeSlot(
                 initial: initial.codex,
                 latest: latest.codex,
                 outcome: codexOutcome,
-                requestedEnabled: settings.codexEnabled
+                requestedEnabled: effectiveSettings.codexEnabled,
+                authoritativeEnabled: authoritative?.codexEnabled
             ),
             antigravity: mergeSlot(
                 initial: initial.antigravity,
                 latest: latest.antigravity,
                 outcome: antigravityOutcome,
-                requestedEnabled: settings.antigravityEnabled
+                requestedEnabled: effectiveSettings.antigravityEnabled,
+                authoritativeEnabled: authoritative?.antigravityEnabled
             )
         )
         if !Task.isCancelled || result != latest {
@@ -145,8 +154,13 @@ public actor UsageRefresher {
         initial: ProviderSnapshot,
         latest: ProviderSnapshot,
         outcome: SlotOutcome,
-        requestedEnabled: Bool
+        requestedEnabled: Bool,
+        authoritativeEnabled: Bool?
     ) -> ProviderSnapshot {
+        if authoritativeEnabled == false {
+            let base = outcome.updated ? outcome.slot : latest
+            return flagged(base, enabled: false)
+        }
         if latest.enabled != initial.enabled {
             if !latest.enabled {
                 let base = outcome.updated ? outcome.slot : latest

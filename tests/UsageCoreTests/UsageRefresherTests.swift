@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 @testable import UsageCore
 
@@ -417,6 +418,33 @@ import Testing
 
         #expect(result.claude.enabled == false)
         #expect(store.load().claude.enabled == false)
+    }
+
+    @Test func authoritativeCurrentSettingsPreventsTwoHopDisableRevert() async throws {
+        let dir = makeTempDir(); defer { cleanup(dir) }
+        let store = SnapshotStore(directory: dir)
+        try store.save(UsageSnapshot(
+            claude: ProviderSnapshot(enabled: false),
+            grok: .empty,
+            codex: .empty
+        ))
+        let liveSettings = Mutex(UsageSettings(claudeEnabled: false))
+        let provider = StubUsageProvider([.success(usage)])
+        let refresher = UsageRefresher(
+            snapshotStore: store,
+            tokens: MemoryTokenStore([.claude: "tok"]),
+            claudeProvider: provider,
+            now: { fixedNow },
+            refreshGate: TokenRefresh.Gate(),
+            currentSettings: { liveSettings.withLock { $0 } }
+        )
+
+        // Simulates a stale `refreshNow(settings: claudeEnabled: true)` that
+        // was launched before `applyEnabledFlags(claudeEnabled: false)` ran.
+        let result = await refresher.refreshNow(settings: UsageSettings(claudeEnabled: true))
+        #expect(result.claude.enabled == false)
+        #expect(store.load().claude.enabled == false)
+        #expect(provider.callCount == 0)
     }
 
     @Test func cancelledRefreshPreservesPriorSlotWithoutWritingNetworkError() async throws {

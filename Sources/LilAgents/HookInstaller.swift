@@ -309,7 +309,11 @@ enum HookInstaller {
         HELPER_BIN="${LILAGENTS_HOOK_HELPER:-\(helperPath)}"
 
         if [ -z "${LILAGENTS_USE_SHELL_HOOK:-}" ] && [ -x "$HELPER_BIN" ]; then
-          "$HELPER_BIN" "$TOOL" "$EVENT" "$PORT" "$TOKEN_PATH" && exit 0
+          "$HELPER_BIN" "$TOOL" "$EVENT" "$PORT" "$TOKEN_PATH"
+          helper_rc=$?
+          if [ "$helper_rc" -eq 0 ] || { [ "$helper_rc" -ne 126 ] && [ "$helper_rc" -ne 127 ] && [ "$helper_rc" -ne 137 ]; }; then
+            exit 0
+          fi
         fi
 
         # Drain the hook's stdin BEFORE any work at all — including the tty

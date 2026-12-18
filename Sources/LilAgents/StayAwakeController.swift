@@ -133,6 +133,7 @@ final class StayAwakeController {
         if await readSleepDisabled() {
             isAwake = true
             weEnabledIt = false
+            scheduleAutoOffTimerIfNeeded()
             clamshell.start()
             if clamshell.isClosed() { onLidClosed() }
             return
