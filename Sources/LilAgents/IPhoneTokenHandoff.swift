@@ -25,7 +25,18 @@ enum IPhoneTokenHandoff {
         set { state.lastError = newValue }
     }
 
-    @MainActor private static var syncGeneration: UInt64 = 0
+    private static let syncGenerationStorage = Mutex<UInt64>(0)
+
+    private static func currentGeneration() -> UInt64 {
+        syncGenerationStorage.withLock { $0 }
+    }
+
+    private static func advanceGeneration() -> UInt64 {
+        syncGenerationStorage.withLock { value in
+            value &+= 1
+            return value
+        }
+    }
 
     enum SyncAction: Equatable, Sendable {
         case skip
@@ -44,8 +55,7 @@ enum IPhoneTokenHandoff {
 
     @MainActor
     static func sync(enabled: Bool) {
-        syncGeneration &+= 1
-        let generation = syncGeneration
+        let generation = advanceGeneration()
         state.lastError = nil
 
         // Short-circuit BEFORE reading any CLI credentials or spawning
@@ -54,9 +64,12 @@ enum IPhoneTokenHandoff {
         guard enabled else { return }
 
         Task.detached(priority: .utility) {
-            let errorMessage = performSync(enabled: true)
+            let errorMessage = performSync(
+                enabled: true,
+                shouldContinue: { currentGeneration() == generation }
+            )
             await MainActor.run {
-                guard syncGeneration == generation else { return }
+                guard currentGeneration() == generation else { return }
                 state.lastError = errorMessage
             }
         }
@@ -64,19 +77,24 @@ enum IPhoneTokenHandoff {
 
     /// Synchronous handoff pass executed off the main actor. Exposed internally
     /// with injectable seams so unit tests can verify the disabled
-    /// short-circuit without touching disk or Keychain.
+    /// short-circuit and mid-sync cancellation without touching disk or Keychain.
     internal static func performSync(
         enabled: Bool,
+        shouldContinue: () -> Bool = { true },
         readBlob: (String) -> String? = readCLIBlob,
         saveBlob: (String, String) throws -> Void = save
     ) -> String? {
-        guard enabled else { return nil }
+        guard enabled, shouldContinue() else { return nil }
         var errorMessage: String?
         for name in ["claude", "grok", "codex", "antigravity"] {
-            switch action(enabled: enabled, cliBlob: readBlob(name)) {
+            guard shouldContinue() else { return nil }
+            let blob = readBlob(name)
+            guard shouldContinue() else { return nil }
+            switch action(enabled: enabled, cliBlob: blob) {
             case .skip:
                 continue
             case .upsert(let raw):
+                guard shouldContinue() else { return nil }
                 do {
                     try saveBlob(name, raw)
                 } catch {

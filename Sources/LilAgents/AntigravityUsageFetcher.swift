@@ -19,7 +19,13 @@ final class AntigravityUsageFetcher: UsageProviding, Sendable {
         qos: .utility
     )
 
+    private struct CredentialFingerprint: Equatable, Sendable {
+        let accessToken: String
+        let refreshToken: String?
+    }
+
     private struct CachedToken: Sendable {
+        let fingerprint: CredentialFingerprint
         let accessToken: String
         let expiresAt: Date
     }
@@ -144,24 +150,50 @@ final class AntigravityUsageFetcher: UsageProviding, Sendable {
 
     func fetchUsage() async throws -> ProviderUsage {
         let credentials = try readCredentials()
+        let fingerprint = CredentialFingerprint(
+            accessToken: credentials.accessToken,
+            refreshToken: credentials.refreshToken
+        )
 
-        if let cached = refreshedTokenCache.withLock({ $0 }), cached.expiresAt > now() {
+        let cached: CachedToken? = refreshedTokenCache.withLock { entry -> CachedToken? in
+            guard let existing = entry else { return nil }
+            guard existing.fingerprint == fingerprint else {
+                entry = nil
+                return nil
+            }
+            return existing
+        }
+
+        if let cached, cached.expiresAt > now() {
             do {
                 return try await fetchQuota(accessToken: cached.accessToken)
             } catch UsageFetchError.tokenExpired {
-                refreshedTokenCache.withLock { $0 = nil }
-                return try await recoverFromExpired(refreshToken: credentials.refreshToken)
+                refreshedTokenCache.withLock { entry in
+                    if entry?.fingerprint == fingerprint {
+                        entry = nil
+                    }
+                }
+                return try await recoverFromExpired(
+                    refreshToken: credentials.refreshToken,
+                    fingerprint: fingerprint
+                )
             }
         }
 
         if let expiresAt = credentials.expiresAt, expiresAt <= now() {
-            return try await recoverFromExpired(refreshToken: credentials.refreshToken)
+            return try await recoverFromExpired(
+                refreshToken: credentials.refreshToken,
+                fingerprint: fingerprint
+            )
         }
 
         do {
             return try await fetchQuota(accessToken: credentials.accessToken)
         } catch UsageFetchError.tokenExpired {
-            return try await recoverFromExpired(refreshToken: credentials.refreshToken)
+            return try await recoverFromExpired(
+                refreshToken: credentials.refreshToken,
+                fingerprint: fingerprint
+            )
         }
     }
 
@@ -184,15 +216,26 @@ final class AntigravityUsageFetcher: UsageProviding, Sendable {
         return Self.providerUsage(from: decoded.groups ?? [], fetchedAt: now())
     }
 
-    private func recoverFromExpired(refreshToken: String?) async throws -> ProviderUsage {
+    private func recoverFromExpired(
+        refreshToken: String?,
+        fingerprint: CredentialFingerprint
+    ) async throws -> ProviderUsage {
         if let refreshToken, !refreshToken.isEmpty,
            let secret = clientSecret()?.trimmingCharacters(in: .whitespacesAndNewlines), !secret.isEmpty,
-           let refreshed = await refreshAccessToken(refreshToken: refreshToken, clientSecret: secret) {
+           let refreshed = await refreshAccessToken(
+               refreshToken: refreshToken,
+               clientSecret: secret,
+               fingerprint: fingerprint
+           ) {
             refreshedTokenCache.withLock { $0 = refreshed }
             do {
                 return try await fetchQuota(accessToken: refreshed.accessToken)
             } catch UsageFetchError.tokenExpired {
-                refreshedTokenCache.withLock { $0 = nil }
+                refreshedTokenCache.withLock { entry in
+                    if entry?.fingerprint == fingerprint {
+                        entry = nil
+                    }
+                }
             }
         }
 
@@ -204,7 +247,11 @@ final class AntigravityUsageFetcher: UsageProviding, Sendable {
         throw UsageFetchError.tokenExpired
     }
 
-    private func refreshAccessToken(refreshToken: String, clientSecret: String) async -> CachedToken? {
+    private func refreshAccessToken(
+        refreshToken: String,
+        clientSecret: String,
+        fingerprint: CredentialFingerprint
+    ) async -> CachedToken? {
         var request = URLRequest(url: Self.tokenURL)
         request.httpMethod = "POST"
         request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
@@ -233,6 +280,7 @@ final class AntigravityUsageFetcher: UsageProviding, Sendable {
         }
         let lifetime = max(0, tokenResponse.expiresIn ?? Self.defaultRefreshLifetime)
         return CachedToken(
+            fingerprint: fingerprint,
             accessToken: accessToken,
             expiresAt: now().addingTimeInterval(lifetime)
         )

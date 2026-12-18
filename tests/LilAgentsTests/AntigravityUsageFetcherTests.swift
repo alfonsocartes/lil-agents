@@ -441,4 +441,37 @@ private func isoDate(_ string: String) -> Date? {
         // On-disk credentials file must remain untouched.
         #expect(try String(contentsOf: tokenURL, encoding: .utf8) == expiredTokenJSON)
     }
+
+    @Test func accountSwitchOnDiskInvalidatesInMemoryCachedToken() async throws {
+        let dir = makeTempDir(); defer { cleanup(dir) }
+        let tokenURL = writeAntigravityToken(expiredTokenJSON, in: dir)
+        let spy = TransportSpy([
+            .success(status: 200, body: Data(#"{"access_token":"tok-account-a-cached","expires_in":3600}"#.utf8)),
+            .success(status: 200, body: Data(happyQuotaBody.utf8)),
+            .success(status: 200, body: Data(happyQuotaBody.utf8)),
+        ])
+        let fetcher = AntigravityUsageFetcher(
+            credentialsFileURL: { tokenURL },
+            clientSecret: { "test-secret" },
+            cliUsageFallback: { nil },
+            transport: spy.handle,
+            now: { fixedNow }
+        )
+
+        // First fetch refreshes Account A and populates the in-memory cache.
+        _ = try await fetcher.fetchUsage()
+        #expect(spy.callCount == 2)
+        #expect(spy.requests[1].value(forHTTPHeaderField: "Authorization") == "Bearer tok-account-a-cached")
+
+        // User logs `agy` into Account B on disk; the cached Account A token must not be reused.
+        let accountBJSON = """
+        {"token": {"access_token": "tok-account-b", "refresh_token": "ref-account-b", "expiry": "2099-01-01T00:00:00Z"}}
+        """
+        try Data(accountBJSON.utf8).write(to: tokenURL)
+
+        _ = try await fetcher.fetchUsage()
+        #expect(spy.callCount == 3)
+        #expect(spy.requests[2].url?.absoluteString == "https://cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary")
+        #expect(spy.requests[2].value(forHTTPHeaderField: "Authorization") == "Bearer tok-account-b")
+    }
 }

@@ -635,7 +635,7 @@ import Testing
             #expect(forwarder.contains("pid=$PPID"))
             #expect(forwarder.contains("agent_pid=\"$pid\""))
             #expect(forwarder.contains("LILAGENTS_AGENT_PID=\"$agent_pid\""))
-            #expect(forwarder.contains("#!/usr/bin/env bash"))
+            #expect(forwarder.hasPrefix("#!/bin/bash\n"))
             #expect(forwarder.contains("-H 'Expect:'"))
             #expect(forwarder.contains("-H @<(printf 'X-LilAgents-Token: %s\\n' \"$token\")"))
             #expect(!forwarder.contains("-H \"X-LilAgents-Token: $token\""))
@@ -1820,6 +1820,29 @@ import Testing
             #expect(posted["session_id"] as? String == "shell-fallback-1")
             #expect(posted["agent_pid"] as? Int == 9501)
             #expect(posted["tty"] as? String == "/dev/ttys005")
+
+            // 3. Generated script keeps #!/bin/bash shebang and falls back to the
+            // shell path when the helper fails (e.g. exit 137 on bad signature).
+            let scriptContents = try String(contentsOfFile: scriptPath, encoding: .utf8)
+            #expect(scriptContents.hasPrefix("#!/bin/bash\n"))
+
+            let failingHelper = dir.appendingPathComponent("failing-lilagents-hook")
+            try "#!/bin/bash\nexit 137\n".write(to: failingHelper, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes(
+                [.posixPermissions: 0o755], ofItemAtPath: failingHelper.path)
+
+            let fallbackPosted = try runGeneratedForwarder(
+                tool: "claude",
+                event: "Stop",
+                tree: tree,
+                stdin: ["session_id": "helper-fail-fallback-1"],
+                extraEnv: [
+                    "LILAGENTS_HOOK_HELPER": failingHelper.path,
+                ]
+            )
+            #expect(fallbackPosted["session_id"] as? String == "helper-fail-fallback-1")
+            #expect(fallbackPosted["agent_pid"] as? Int == 9501)
+            #expect(fallbackPosted["tty"] as? String == "/dev/ttys005")
         }
     }
 }

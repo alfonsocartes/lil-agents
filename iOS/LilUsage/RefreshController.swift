@@ -15,6 +15,10 @@ final class RefreshController {
     private let refresher: UsageRefresher
     private var inFlightRefresh: Task<UsageSnapshot, Never>?
     private var inFlightIsForced = false
+    private var inFlightEpoch: UInt64 = 0
+    private var inFlightRunID: UInt64?
+    private var nextRunID: UInt64 = 1
+    private var refreshEpoch: UInt64 = 0
     var snapshot: UsageSnapshot
 
     init() {
@@ -32,11 +36,16 @@ final class RefreshController {
 
     func toggleEnabled(_ kind: ProviderKind, enabled: Bool) async {
         EnabledSettings.set(enabled, kind: kind)
+        var requiredEpoch: UInt64 = 0
+        if enabled {
+            refreshEpoch &+= 1
+            requiredEpoch = refreshEpoch
+        }
         let before = snapshot
         let updated = await refresher.applyEnabledFlags(EnabledSettings.settings)
         snapshot = updated
         if enabled {
-            await refreshAll()
+            await coalesceRefresh(force: true, minEpoch: requiredEpoch)
             if snapshot == updated, updated != before {
                 WidgetCenter.shared.reloadAllTimelines()
             }
@@ -45,29 +54,35 @@ final class RefreshController {
         }
     }
 
-    private func coalesceRefresh(force: Bool) async {
-        if let existing = inFlightRefresh {
-            if !force || inFlightIsForced {
+    private func coalesceRefresh(force: Bool, minEpoch: UInt64 = 0) async {
+        while let existing = inFlightRefresh {
+            let satisfiesForce = !force || inFlightIsForced
+            let satisfiesEpoch = inFlightEpoch >= minEpoch
+            if satisfiesForce && satisfiesEpoch {
                 snapshot = await existing.value
                 return
             }
             _ = await existing.value
-            if let next = inFlightRefresh, inFlightIsForced {
-                snapshot = await next.value
-                return
-            }
         }
+        let runID = nextRunID
+        nextRunID &+= 1
+        let startEpoch = refreshEpoch
         let task = Task { [weak self] () -> UsageSnapshot in
             guard let self else { return AppGroup.snapshotStore.load() }
-            return await self.performRefresh(force: force)
+            let result = await self.performRefresh(force: force)
+            if self.inFlightRunID == runID {
+                self.inFlightRefresh = nil
+                self.inFlightIsForced = false
+                self.inFlightEpoch = 0
+                self.inFlightRunID = nil
+            }
+            return result
         }
         inFlightRefresh = task
         inFlightIsForced = force
+        inFlightEpoch = startEpoch
+        inFlightRunID = runID
         let result = await task.value
-        if inFlightRefresh == task {
-            inFlightRefresh = nil
-            inFlightIsForced = false
-        }
         snapshot = result
     }
 

@@ -25,7 +25,8 @@ import Testing
             snapshotStore: store,
             tokens: MemoryTokenStore([.codex: "tok"]),
             claudeProvider: provider,
-            now: { fixedNow }
+            now: { fixedNow },
+            refreshGate: TokenRefresh.Gate()
         )
 
         let snapshot = await refresher.applyEnabledFlags(
@@ -54,7 +55,8 @@ import Testing
             snapshotStore: store,
             tokens: tokens,
             claudeProvider: provider,
-            now: { fixedNow }
+            now: { fixedNow },
+            refreshGate: TokenRefresh.Gate()
         )
 
         let snapshot = await refresher.refreshAll(settings: UsageSettings(claudeEnabled: false))
@@ -85,7 +87,8 @@ import Testing
             snapshotStore: store,
             tokens: MemoryTokenStore([.claude: "tok"]),
             claudeProvider: provider,
-            now: { clock.now }
+            now: { clock.now },
+            refreshGate: TokenRefresh.Gate()
         )
 
         _ = await refresher.refreshAll(settings: UsageSettings(claudeEnabled: false), minAge: 60)
@@ -243,7 +246,8 @@ import Testing
             snapshotStore: store,
             tokens: MemoryTokenStore(),
             claudeProvider: provider,
-            now: { fixedNow }
+            now: { fixedNow },
+            refreshGate: TokenRefresh.Gate()
         )
 
         let snapshot = await refresher.refreshAll(settings: UsageSettings(claudeEnabled: true), minAge: 60)
@@ -263,7 +267,8 @@ import Testing
             snapshotStore: SnapshotStore(directory: dir),
             tokens: tokens,
             now: { fixedNow },
-            transport: transport.handle
+            transport: transport.handle,
+            refreshGate: TokenRefresh.Gate()
         )
 
         let snapshot = await refresher.refreshAll(settings: UsageSettings(claudeEnabled: true), minAge: 60)
@@ -285,7 +290,8 @@ import Testing
             snapshotStore: SnapshotStore(directory: dir),
             tokens: tokens,
             now: { fixedNow },
-            transport: transport.handle
+            transport: transport.handle,
+            refreshGate: TokenRefresh.Gate()
         )
 
         let snapshot = await refresher.refreshAll(settings: UsageSettings(claudeEnabled: true), minAge: 60)
@@ -317,7 +323,8 @@ import Testing
             snapshotStore: SnapshotStore(directory: dir),
             tokens: tokens,
             now: { fixedNow },
-            transport: transport.handle
+            transport: transport.handle,
+            refreshGate: TokenRefresh.Gate()
         )
 
         let snapshot = await refresher.refreshAll(settings: UsageSettings(antigravityEnabled: true), minAge: 60)
@@ -342,7 +349,8 @@ import Testing
             snapshotStore: SnapshotStore(directory: dir),
             tokens: tokens,
             now: { fixedNow },
-            transport: transport.handle
+            transport: transport.handle,
+            refreshGate: TokenRefresh.Gate()
         )
 
         let snapshot = await refresher.refreshAll(settings: UsageSettings(antigravityEnabled: true), minAge: 60)
@@ -366,7 +374,8 @@ import Testing
             snapshotStore: SnapshotStore(directory: dir),
             tokens: tokens,
             now: { fixedNow },
-            transport: transport.handle
+            transport: transport.handle,
+            refreshGate: TokenRefresh.Gate()
         )
 
         let snapshot = await refresher.refreshAll(settings: UsageSettings(claudeEnabled: true), minAge: 60)
@@ -395,7 +404,8 @@ import Testing
             snapshotStore: store,
             tokens: MemoryTokenStore([.claude: "tok"]),
             claudeProvider: DelayedProvider(usage: usage),
-            now: { fixedNow }
+            now: { fixedNow },
+            refreshGate: TokenRefresh.Gate()
         )
 
         let refreshTask = Task {
@@ -430,7 +440,8 @@ import Testing
             snapshotStore: store,
             tokens: MemoryTokenStore([.claude: "tok"]),
             claudeProvider: CancellingProvider(),
-            now: { fixedNow }
+            now: { fixedNow },
+            refreshGate: TokenRefresh.Gate()
         )
 
         let task = Task {
@@ -461,7 +472,8 @@ import Testing
             snapshotStore: store,
             tokens: tokens,
             claudeProvider: claude,
-            now: { clock.now }
+            now: { clock.now },
+            refreshGate: TokenRefresh.Gate()
         )
         return Env(dir: dir, store: store, clock: clock, claude: claude, refresher: refresher)
     }

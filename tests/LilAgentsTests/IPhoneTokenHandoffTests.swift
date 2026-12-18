@@ -42,6 +42,28 @@ import Testing
         #expect(saveCount == 0)
     }
 
+    @Test func midSyncDisableAbortsBeforeKeychainWrite() {
+        var stillCurrent = true
+        var readNames: [String] = []
+        var savedNames: [String] = []
+        let error = IPhoneTokenHandoff.performSync(
+            enabled: true,
+            shouldContinue: { stillCurrent },
+            readBlob: { name in
+                readNames.append(name)
+                // Simulate the user turning handoff off while reading the first provider.
+                stillCurrent = false
+                return "{\"token\":\"secret\"}"
+            },
+            saveBlob: { name, _ in
+                savedNames.append(name)
+            }
+        )
+        #expect(error == nil)
+        #expect(readNames == ["claude"])
+        #expect(savedNames.isEmpty)
+    }
+
     @Test func decodeKeychainOutputDecodesHexPayload() {
         let json = "{\"claudeAiOauth\":{\"accessToken\":\"abc\"}}"
         let hex = Data(json.utf8).map { String(format: "%02x", $0) }.joined()

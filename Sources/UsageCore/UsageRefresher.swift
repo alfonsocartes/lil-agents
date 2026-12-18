@@ -45,7 +45,7 @@ public actor UsageRefresher {
         antigravityProvider: (any UsageProviding)? = nil,
         now: @escaping @Sendable () -> Date = { Date() },
         transport: @escaping @Sendable (URLRequest) async throws -> (Data, URLResponse) = { try await URLSession.shared.data(for: $0) },
-        refreshGate: TokenRefresh.Gate = TokenRefresh.Gate()
+        refreshGate: TokenRefresh.Gate = .shared
     ) {
         self.snapshotStore = snapshotStore
         self.tokens = tokens

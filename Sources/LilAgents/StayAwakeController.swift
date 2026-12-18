@@ -128,6 +128,16 @@ final class StayAwakeController {
     // MARK: - Enable / disable
 
     private func enable() async {
+        // If another tool already disabled sleep before we acted, sync display
+        // state without claiming ownership (so appWillTerminate won't revert it).
+        if await readSleepDisabled() {
+            isAwake = true
+            weEnabledIt = false
+            clamshell.start()
+            if clamshell.isClosed() { onLidClosed() }
+            return
+        }
+
         let ok = await runPmsetDisableSleep(true)
         guard ok else { return }
 

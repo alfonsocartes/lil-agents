@@ -33,8 +33,13 @@ let package = Package(
                 ])
             ]
         ),
+        .target(
+            name: "LilAgentsHookCore",
+            path: "Sources/LilAgentsHookCore"
+        ),
         .executableTarget(
             name: "LilAgentsHook",
+            dependencies: ["LilAgentsHookCore"],
             path: "Sources/LilAgentsHook"
         ),
         .target(
@@ -43,7 +48,7 @@ let package = Package(
         ),
         .testTarget(
             name: "LilAgentsTests",
-            dependencies: ["LilAgents"],
+            dependencies: ["LilAgents", "LilAgentsHookCore"],
             path: "tests/LilAgentsTests",
             resources: [
                 .process("../../Sources/LilAgents/Resources"),
