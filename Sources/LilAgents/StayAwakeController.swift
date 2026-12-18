@@ -1,8 +1,10 @@
+import Darwin
 import Foundation
 import Observation
+import Synchronization
 
 /// Result of running an external command: exit status plus captured stdout/stderr.
-private struct ProcessResult {
+private struct ProcessResult: Sendable {
     let status: Int32
     let stdout: String
     let stderr: String
@@ -53,6 +55,14 @@ final class StayAwakeController {
     /// process (or a previous app launch) put in place.
     private var weEnabledIt = false
 
+    /// Guards `toggle()` / `disable()` against overlapping pmset or admin prompts.
+    private var isUpdating = false
+
+    private static let processQueue = DispatchQueue(
+        label: "com.lilagents.stay-awake-process",
+        qos: .utility
+    )
+
     private var batteryTimer: Timer?
     private var autoOffTimer: Timer?
 
@@ -79,7 +89,11 @@ final class StayAwakeController {
     /// `isAwake`. This is the source of truth — never trust `weEnabledIt` for
     /// display state, since the flag can be changed outside this app.
     func refresh() {
-        isAwake = Self.readSleepDisabled()
+        Task { await refreshAsync() }
+    }
+
+    private func refreshAsync() async {
+        isAwake = await readSleepDisabled()
         // Keep the lid-close watcher running whenever the flag is set (including
         // when it was already set at launch, before any toggle this session).
         if isAwake { clamshell.start() } else { clamshell.stop() }
@@ -87,10 +101,15 @@ final class StayAwakeController {
 
     /// Flips stay-awake on or off.
     func toggle() {
+        guard !isUpdating else { return }
         if isAwake {
             disable(message: "Stay-awake disabled.")
         } else {
-            Task { await enable() }
+            isUpdating = true
+            Task {
+                defer { isUpdating = false }
+                await enable()
+            }
         }
     }
 
@@ -112,7 +131,7 @@ final class StayAwakeController {
         let ok = await runPmsetDisableSleep(true)
         guard ok else { return }
 
-        refresh()
+        await refreshAsync()
         guard isAwake else {
             lastMessage = "Failed to enable stay-awake."
             return
@@ -125,16 +144,19 @@ final class StayAwakeController {
     }
 
     private func disable(message: String) {
+        guard !isUpdating else { return }
+        isUpdating = true
         cancelAutoOffTimer()
         // Stop the battery timer synchronously so a tick during the async pmset
         // call can't re-enter disable(). The clamshell watcher is NOT stopped here
-        // — only once sleep is actually re-enabled (via refresh() on success), so a
+        // — only once sleep is actually re-enabled (via refreshAsync() on success), so a
         // failed disable leaves the lid-close→display-off guard running.
         stopBatteryMonitoring()
         Task {
+            defer { isUpdating = false }
             let ok = await runPmsetDisableSleep(false)
             if ok {
-                refresh()                 // isAwake→false stops the clamshell watcher
+                await refreshAsync()      // isAwake→false stops the clamshell watcher
                 weEnabledIt = false
                 lastMessage = message
             } else {
@@ -158,7 +180,7 @@ final class StayAwakeController {
         guard batteryTimer == nil else { return }
         batteryTimer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
             Task { @MainActor in
-                self?.checkBatteryFloor()
+                await self?.checkBatteryFloor()
             }
         }
     }
@@ -168,9 +190,10 @@ final class StayAwakeController {
         batteryTimer = nil
     }
 
-    private func checkBatteryFloor() {
+    private func checkBatteryFloor() async {
         guard isAwake, batteryFloorEnabled else { return }
-        guard let percent = Self.readBatteryPercent() else { return }
+        guard let percent = await readBatteryPercent() else { return }
+        guard isAwake, batteryFloorEnabled else { return }
         guard percent <= batteryFloorPercent else { return }
         disable(message: "Stay-awake disabled — battery at \(percent)%, at or below your \(batteryFloorPercent)% floor.")
     }
@@ -292,8 +315,8 @@ final class StayAwakeController {
     // MARK: - State readers
 
     /// Parses `pmset -g` for a `SleepDisabled  1` (or `0`/absent) line.
-    private static func readSleepDisabled() -> Bool {
-        let result = runProcess(pmsetPath, ["-g"])
+    private func readSleepDisabled() async -> Bool {
+        let result = await runProcessAsync(Self.pmsetPath, ["-g"])
         guard result.status == 0 else { return false }
         for line in result.stdout.split(separator: "\n") {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
@@ -306,8 +329,8 @@ final class StayAwakeController {
 
     /// Parses `pmset -g batt` for the current battery percentage, e.g. a line
     /// like ` -InternalBattery-0 (id=...)\t87%; discharging; ...`.
-    private static func readBatteryPercent() -> Int? {
-        let result = runProcess(pmsetPath, ["-g", "batt"])
+    private func readBatteryPercent() async -> Int? {
+        let result = await runProcessAsync(Self.pmsetPath, ["-g", "batt"])
         guard result.status == 0 else { return nil }
         for line in result.stdout.split(separator: "\n") {
             guard let percentRange = line.range(of: "%") else { continue }
@@ -323,17 +346,19 @@ final class StayAwakeController {
 
     // MARK: - Process helper
 
-    /// Runs a command off the main actor and awaits its result.
+    /// Runs a command off both `@MainActor` and Swift's cooperative thread pool.
     private func runProcessAsync(_ path: String, _ args: [String]) async -> ProcessResult {
-        await Task.detached(priority: .utility) {
-            Self.runProcess(path, args)
-        }.value
+        await withCheckedContinuation { continuation in
+            Self.processQueue.async {
+                continuation.resume(returning: Self.runProcess(path, args))
+            }
+        }
     }
 
-    /// Synchronously runs a command and captures its output. Not actor-isolated
-    /// so it can be called both from the main actor (fast local reads, and the
-    /// termination-time revert which must be synchronous) and from a detached
-    /// background task (slower calls like sudo/osascript).
+    /// Synchronously runs a command and captures its output. Drains both pipes
+    /// before `waitUntilExit()` to avoid pipe-buffer deadlocks. Not actor-isolated
+    /// so it can be called both from the termination-time revert (which must be
+    /// synchronous) and from `processQueue`.
     nonisolated private static func runProcess(_ path: String, _ args: [String]) -> ProcessResult {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: path)
@@ -349,14 +374,43 @@ final class StayAwakeController {
         } catch {
             return ProcessResult(status: -1, stdout: "", stderr: error.localizedDescription)
         }
-        process.waitUntilExit()
 
+        let errFD = errPipe.fileHandleForReading.fileDescriptor
+        let errBox = Mutex<Data>(Data())
+        let group = DispatchGroup()
+        group.enter()
+        DispatchQueue.global(qos: .utility).async {
+            let data = Self.readAll(fd: errFD)
+            errBox.withLock { $0 = data }
+            group.leave()
+        }
         let outData = outPipe.fileHandleForReading.readDataToEndOfFile()
-        let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+        group.wait()
+        process.waitUntilExit()
+        let errData = withExtendedLifetime(errPipe) {
+            errBox.withLock { $0 }
+        }
+
         return ProcessResult(
             status: process.terminationStatus,
             stdout: String(data: outData, encoding: .utf8) ?? "",
             stderr: String(data: errData, encoding: .utf8) ?? ""
         )
+    }
+
+    nonisolated private static func readAll(fd: Int32) -> Data {
+        var data = Data()
+        var buffer = [UInt8](repeating: 0, count: 4096)
+        while true {
+            let n = Darwin.read(fd, &buffer, buffer.count)
+            if n > 0 {
+                data.append(buffer, count: n)
+            } else if n == -1 && errno == EINTR {
+                continue
+            } else {
+                break
+            }
+        }
+        return data
     }
 }

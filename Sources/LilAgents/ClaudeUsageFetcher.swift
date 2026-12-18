@@ -19,6 +19,10 @@ import Synchronization
 /// (see EventListener.swift for the identical pattern).
 final class ClaudeUsageFetcher: UsageProviding, Sendable {
     private static let usageURL = URL(string: "https://api.anthropic.com/api/oauth/usage")!
+    private static let keychainQueue = DispatchQueue(
+        label: "com.lilagents.claude-keychain",
+        qos: .utility
+    )
 
     /// Where `~/.claude/.credentials.json` lives. Test seam: production
     /// reads the real per-user file; tests point this at a file inside a
@@ -32,7 +36,7 @@ final class ClaudeUsageFetcher: UsageProviding, Sendable {
     /// command-line tool (see `defaultKeychainRead()` below for why); tests
     /// inject a spy that never touches the real Keychain and can simulate an
     /// absent/unreadable item.
-    let keychainRead: @Sendable () -> Data?
+    let keychainRead: @Sendable () async -> Data?
 
     /// HTTP transport. Test seam: production wraps
     /// `URLSession.shared.data(for:)`; tests inject a stub returning canned
@@ -51,7 +55,7 @@ final class ClaudeUsageFetcher: UsageProviding, Sendable {
 
     init(
         credentialsFileURL: @escaping @Sendable () -> URL = ClaudeUsageFetcher.defaultCredentialsFileURL,
-        keychainRead: @escaping @Sendable () -> Data? = ClaudeUsageFetcher.defaultKeychainRead,
+        keychainRead: @escaping @Sendable () async -> Data? = ClaudeUsageFetcher.defaultKeychainRead,
         transport: @escaping @Sendable (URLRequest) async throws -> (Data, URLResponse) = { request in
             try await URLSession.shared.data(for: request)
         },
@@ -85,15 +89,22 @@ final class ClaudeUsageFetcher: UsageProviding, Sendable {
     /// macOS surfacing a dialog after all) can never block `fetchUsage()`
     /// indefinitely; a timeout is treated the same as any other failure and
     /// returns `nil`.
-    static func defaultKeychainRead() -> Data? {
+    static func defaultKeychainRead() async -> Data? {
+        await withCheckedContinuation { continuation in
+            keychainQueue.async {
+                continuation.resume(returning: runKeychainReadSync())
+            }
+        }
+    }
+
+    private static func runKeychainReadSync() -> Data? {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/security")
         process.arguments = ["find-generic-password", "-w", "-s", "Claude Code-credentials"]
 
         let stdoutPipe = Pipe()
-        let stderrPipe = Pipe()
         process.standardOutput = stdoutPipe
-        process.standardError = stderrPipe   // attached (not inherited) and ignored
+        process.standardError = FileHandle.nullDevice
 
         do {
             try process.run()
@@ -104,12 +115,14 @@ final class ClaudeUsageFetcher: UsageProviding, Sendable {
         // Watchdog: the read is expected to be silent, but guarantee this
         // function always returns within a bounded time regardless.
         let timedOut = Mutex(false)
-        DispatchQueue.global().asyncAfter(deadline: .now() + 10) {
+        let timeout = DispatchWorkItem {
             if process.isRunning {
                 timedOut.withLock { $0 = true }
                 process.terminate()
             }
         }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 10, execute: timeout)
+        defer { timeout.cancel() }
 
         let outputData = stdoutPipe.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
@@ -149,7 +162,7 @@ final class ClaudeUsageFetcher: UsageProviding, Sendable {
     // MARK: - UsageProviding
 
     func fetchUsage() async throws -> ProviderUsage {
-        let credentials = try credentials()
+        let credentials = try await credentials()
 
         // Local expiry short-circuit: `expiresAt` is epoch-MILLISECONDS.
         // Checked BEFORE any network call so an already-dead token never
@@ -214,31 +227,31 @@ final class ClaudeUsageFetcher: UsageProviding, Sendable {
     /// absence at the first fetch sticking as "missing" until the app is
     /// relaunched (an acceptable tradeoff: the alternative is hammering
     /// `security` every 300s for an item that isn't coming back this run).
-    private func credentials() throws -> Credentials {
+    private func credentials() async throws -> Credentials {
         if let data = try? Data(contentsOf: credentialsFileURL()),
            let credentials = try? Self.decodeCredentials(data) {
             if let expiresAt = credentials.expiresAt,
                Date(timeIntervalSince1970: TimeInterval(expiresAt) / 1000) <= now(),
-               let keychain = keychainCredentials(),
+               let keychain = await keychainCredentials(),
                keychain.expiresAt.map({ Date(timeIntervalSince1970: TimeInterval($0) / 1000) > now() }) ?? true {
                 return keychain
             }
             return credentials
         }
-        guard let credentials = keychainCredentials() else {
+        guard let credentials = await keychainCredentials() else {
             throw UsageFetchError.credentialsMissing
         }
         return credentials
     }
 
-    private func keychainCredentials() -> Credentials? {
-        guard let data = keychainData() else { return nil }
+    private func keychainCredentials() async -> Credentials? {
+        guard let data = await keychainData() else { return nil }
         return try? Self.decodeCredentials(data)
     }
 
-    private func keychainData() -> Data? {
+    private func keychainData() async -> Data? {
         if keychainDenied.withLock({ $0 }) { return nil }
-        let result = keychainRead()
+        let result = await keychainRead()
         if result == nil {
             keychainDenied.withLock { $0 = true }
         }

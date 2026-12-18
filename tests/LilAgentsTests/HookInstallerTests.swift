@@ -1748,4 +1748,78 @@ import Testing
             #expect(mode.uint16Value == 0o600)
         }
     }
+
+    @Test func forwarderShimDelegatesToHookHelperAndRespectsShellOverride() throws {
+        try withTempHome { _ in
+            try HookInstaller.install(port: LilAgents.port)
+
+            let dir = makeTempDir()
+            defer { cleanup(dir) }
+
+            let helperCapture = dir.appendingPathComponent("helper-args.txt")
+            let helperStdin = dir.appendingPathComponent("helper-stdin.json")
+            let helperStub = dir.appendingPathComponent("fake-lilagents-hook")
+            let stubScript = """
+            #!/bin/bash
+            printf '%s|%s|%s|%s' "$1" "$2" "$3" "$4" > "$FAKE_HELPER_CAPTURE"
+            cat > "$FAKE_HELPER_STDIN"
+            """
+            try stubScript.write(to: helperStub, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes(
+                [.posixPermissions: 0o755], ofItemAtPath: helperStub.path)
+
+            // 1. Default path with LILAGENTS_HOOK_HELPER set: execs the helper.
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/bin/bash")
+            process.arguments = [scriptPath, "claude", "Stop"]
+            var env = ProcessInfo.processInfo.environment
+            env.removeValue(forKey: "LILAGENTS_USE_SHELL_HOOK")
+            env["LILAGENTS_HOOK_HELPER"] = helperStub.path
+            env["FAKE_HELPER_CAPTURE"] = helperCapture.path
+            env["FAKE_HELPER_STDIN"] = helperStdin.path
+            process.environment = env
+
+            let stdinPipe = Pipe()
+            let stderrPipe = Pipe()
+            process.standardInput = stdinPipe
+            process.standardError = stderrPipe
+            try process.run()
+            defer { if process.isRunning { process.terminate() } }
+
+            let payload = Data(#"{"session_id":"shim-1"}"#.utf8)
+            try stdinPipe.fileHandleForWriting.write(payload)
+            try stdinPipe.fileHandleForWriting.close()
+            _ = try stderrPipe.fileHandleForReading.readToEnd()
+            process.waitUntilExit()
+
+            #expect(process.terminationStatus == 0)
+            let recordedArgs = try String(contentsOf: helperCapture, encoding: .utf8)
+            #expect(recordedArgs == "claude|Stop|\(LilAgents.port)|\(LilAgents.tokenURL.path)")
+            #expect(try Data(contentsOf: helperStdin) == payload)
+
+            // 2. With LILAGENTS_USE_SHELL_HOOK=1: bypasses helper and falls through to shell.
+            try FileManager.default.removeItem(at: helperCapture)
+            let tree: [Int32: FakeProcess] = [
+                ProcessInfo.processInfo.processIdentifier:
+                    FakeProcess(comm: "sh", ppid: 9501, tty: "??"),
+                9501: FakeProcess(comm: "/usr/local/bin/claude", ppid: 1, tty: "ttys005"),
+            ]
+            let posted = try runGeneratedForwarder(
+                tool: "claude",
+                event: "Stop",
+                tree: tree,
+                stdin: ["session_id": "shell-fallback-1"],
+                extraEnv: [
+                    "LILAGENTS_HOOK_HELPER": helperStub.path,
+                    "LILAGENTS_USE_SHELL_HOOK": "1",
+                    "FAKE_HELPER_CAPTURE": helperCapture.path,
+                    "FAKE_HELPER_STDIN": helperStdin.path,
+                ]
+            )
+            #expect(!FileManager.default.fileExists(atPath: helperCapture.path))
+            #expect(posted["session_id"] as? String == "shell-fallback-1")
+            #expect(posted["agent_pid"] as? Int == 9501)
+            #expect(posted["tty"] as? String == "/dev/ttys005")
+        }
+    }
 }

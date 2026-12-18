@@ -388,4 +388,57 @@ private func isoDate(_ string: String) -> Date? {
         }
         #expect(spy.callCount == 0)
     }
+
+    @Test func postRefreshRateLimitPropagatesRetryAfterInsteadOfTokenExpired() async throws {
+        let dir = makeTempDir(); defer { cleanup(dir) }
+        let tokenURL = writeAntigravityToken(expiredTokenJSON, in: dir)
+        let spy = TransportSpy([
+            .success(status: 200, body: Data(#"{"access_token":"tok-refreshed","expires_in":3600}"#.utf8)),
+            .success(status: 429, headers: ["Retry-After": "120"], body: Data()),
+        ])
+        let fetcher = AntigravityUsageFetcher(
+            credentialsFileURL: { tokenURL },
+            clientSecret: { "test-secret" },
+            cliUsageFallback: { nil },
+            transport: spy.handle,
+            now: { fixedNow }
+        )
+
+        do {
+            _ = try await fetcher.fetchUsage()
+            Issue.record("expected .rateLimited")
+        } catch let error as UsageFetchError {
+            #expect(error == .rateLimited(retryAfter: 120))
+        }
+        #expect(spy.callCount == 2)
+    }
+
+    @Test func refreshedTokenIsReusedFromInMemoryCacheWithoutSecondOAuthPost() async throws {
+        let dir = makeTempDir(); defer { cleanup(dir) }
+        let tokenURL = writeAntigravityToken(expiredTokenJSON, in: dir)
+        let spy = TransportSpy([
+            .success(status: 200, body: Data(#"{"access_token":"tok-cached","expires_in":3600}"#.utf8)),
+            .success(status: 200, body: Data(happyQuotaBody.utf8)),
+            .success(status: 200, body: Data(happyQuotaBody.utf8)),
+        ])
+        let fetcher = AntigravityUsageFetcher(
+            credentialsFileURL: { tokenURL },
+            clientSecret: { "test-secret" },
+            cliUsageFallback: { nil },
+            transport: spy.handle,
+            now: { fixedNow }
+        )
+
+        _ = try await fetcher.fetchUsage()
+        _ = try await fetcher.fetchUsage()
+
+        #expect(spy.callCount == 3)
+        #expect(spy.requests[0].url?.absoluteString == "https://oauth2.googleapis.com/token")
+        #expect(spy.requests[1].url?.absoluteString == "https://cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary")
+        #expect(spy.requests[1].value(forHTTPHeaderField: "Authorization") == "Bearer tok-cached")
+        #expect(spy.requests[2].url?.absoluteString == "https://cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary")
+        #expect(spy.requests[2].value(forHTTPHeaderField: "Authorization") == "Bearer tok-cached")
+        // On-disk credentials file must remain untouched.
+        #expect(try String(contentsOf: tokenURL, encoding: .utf8) == expiredTokenJSON)
+    }
 }

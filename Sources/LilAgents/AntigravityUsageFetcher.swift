@@ -9,21 +9,35 @@ import Synchronization
 /// recovery attempts (1) an OAuth refresh-token exchange if a refresh token
 /// and client secret are available, and (2) `agy usage --json` as a local CLI
 /// fallback before surfacing `.tokenExpired`.
-struct AntigravityUsageFetcher: UsageProviding, Sendable {
+final class AntigravityUsageFetcher: UsageProviding, Sendable {
     private static let usageURL = URL(string: "https://cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary")!
     private static let tokenURL = URL(string: "https://oauth2.googleapis.com/token")!
     private static let clientID = "1071006060591-tmhssin2h21lcre235vtolojh4g403ep.apps.googleusercontent.com"
+    private static let defaultRefreshLifetime: TimeInterval = 3600
+    private static let cliQueue = DispatchQueue(
+        label: "com.lilagents.antigravity-cli",
+        qos: .utility
+    )
+
+    private struct CachedToken: Sendable {
+        let accessToken: String
+        let expiresAt: Date
+    }
 
     let credentialsFileURL: @Sendable () -> URL
     let clientSecret: @Sendable () -> String?
-    let cliUsageFallback: @Sendable () -> Data?
+    let cliUsageFallback: @Sendable () async -> Data?
     let transport: @Sendable (URLRequest) async throws -> (Data, URLResponse)
     let now: @Sendable () -> Date
+
+    /// In-memory cache for OAuth-refreshed access tokens. Never written back
+    /// to `agy`'s on-disk credential file; reused across polls until expiry.
+    private let refreshedTokenCache = Mutex<CachedToken?>(nil)
 
     init(
         credentialsFileURL: @escaping @Sendable () -> URL = AntigravityUsageFetcher.defaultCredentialsFileURL,
         clientSecret: @escaping @Sendable () -> String? = AntigravityUsageFetcher.defaultClientSecret,
-        cliUsageFallback: @escaping @Sendable () -> Data? = AntigravityUsageFetcher.defaultCLIUsageFallback,
+        cliUsageFallback: @escaping @Sendable () async -> Data? = AntigravityUsageFetcher.defaultCLIUsageFallback,
         transport: @escaping @Sendable (URLRequest) async throws -> (Data, URLResponse) = { request in
             try await URLSession.shared.data(for: request)
         },
@@ -57,17 +71,23 @@ struct AntigravityUsageFetcher: UsageProviding, Sendable {
         return nil
     }
 
-    static func defaultCLIUsageFallback() -> Data? {
+    static func defaultCLIUsageFallback() async -> Data? {
         guard let executableURL = resolveAgyExecutable() else { return nil }
+        return await withCheckedContinuation { continuation in
+            cliQueue.async {
+                continuation.resume(returning: runCLIUsageSync(executableURL: executableURL))
+            }
+        }
+    }
 
+    private static func runCLIUsageSync(executableURL: URL) -> Data? {
         let process = Process()
         process.executableURL = executableURL
         process.arguments = ["usage", "--json"]
 
         let stdoutPipe = Pipe()
-        let stderrPipe = Pipe()
         process.standardOutput = stdoutPipe
-        process.standardError = stderrPipe
+        process.standardError = FileHandle.nullDevice
 
         do {
             try process.run()
@@ -76,12 +96,14 @@ struct AntigravityUsageFetcher: UsageProviding, Sendable {
         }
 
         let timedOut = Mutex(false)
-        DispatchQueue.global().asyncAfter(deadline: .now() + 10) {
+        let timeout = DispatchWorkItem {
             if process.isRunning {
                 timedOut.withLock { $0 = true }
                 process.terminate()
             }
         }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 10, execute: timeout)
+        defer { timeout.cancel() }
 
         let outputData = stdoutPipe.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
@@ -123,6 +145,15 @@ struct AntigravityUsageFetcher: UsageProviding, Sendable {
     func fetchUsage() async throws -> ProviderUsage {
         let credentials = try readCredentials()
 
+        if let cached = refreshedTokenCache.withLock({ $0 }), cached.expiresAt > now() {
+            do {
+                return try await fetchQuota(accessToken: cached.accessToken)
+            } catch UsageFetchError.tokenExpired {
+                refreshedTokenCache.withLock { $0 = nil }
+                return try await recoverFromExpired(refreshToken: credentials.refreshToken)
+            }
+        }
+
         if let expiresAt = credentials.expiresAt, expiresAt <= now() {
             return try await recoverFromExpired(refreshToken: credentials.refreshToken)
         }
@@ -156,12 +187,16 @@ struct AntigravityUsageFetcher: UsageProviding, Sendable {
     private func recoverFromExpired(refreshToken: String?) async throws -> ProviderUsage {
         if let refreshToken, !refreshToken.isEmpty,
            let secret = clientSecret()?.trimmingCharacters(in: .whitespacesAndNewlines), !secret.isEmpty,
-           let refreshedToken = await refreshAccessToken(refreshToken: refreshToken, clientSecret: secret),
-           let usage = try? await fetchQuota(accessToken: refreshedToken) {
-            return usage
+           let refreshed = await refreshAccessToken(refreshToken: refreshToken, clientSecret: secret) {
+            refreshedTokenCache.withLock { $0 = refreshed }
+            do {
+                return try await fetchQuota(accessToken: refreshed.accessToken)
+            } catch UsageFetchError.tokenExpired {
+                refreshedTokenCache.withLock { $0 = nil }
+            }
         }
 
-        if let cliData = cliUsageFallback(),
+        if let cliData = await cliUsageFallback(),
            let usage = Self.decodeCLIUsage(cliData, fetchedAt: now()) {
             return usage
         }
@@ -169,7 +204,7 @@ struct AntigravityUsageFetcher: UsageProviding, Sendable {
         throw UsageFetchError.tokenExpired
     }
 
-    private func refreshAccessToken(refreshToken: String, clientSecret: String) async -> String? {
+    private func refreshAccessToken(refreshToken: String, clientSecret: String) async -> CachedToken? {
         var request = URLRequest(url: Self.tokenURL)
         request.httpMethod = "POST"
         request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
@@ -196,7 +231,11 @@ struct AntigravityUsageFetcher: UsageProviding, Sendable {
         else {
             return nil
         }
-        return accessToken
+        let lifetime = max(0, tokenResponse.expiresIn ?? Self.defaultRefreshLifetime)
+        return CachedToken(
+            accessToken: accessToken,
+            expiresAt: now().addingTimeInterval(lifetime)
+        )
     }
 
     private func performRequest(_ request: URLRequest) async throws -> (Data, URLResponse) {
@@ -236,6 +275,7 @@ struct AntigravityUsageFetcher: UsageProviding, Sendable {
 
     private struct RefreshTokenResponse: Decodable {
         var accessToken: String?
+        var expiresIn: TimeInterval?
     }
 
     private func readCredentials() throws -> Credentials {

@@ -110,6 +110,8 @@ codesign -f -s "$APPLE_DEVELOPER_ID" -o runtime --timestamp \
 codesign -f -s "$APPLE_DEVELOPER_ID" -o runtime --timestamp \
     "$FW"
 codesign -f -s "$APPLE_DEVELOPER_ID" -o runtime --timestamp \
+    "$APP/Contents/Helpers/lilagents-hook"
+codesign -f -s "$APPLE_DEVELOPER_ID" -o runtime --timestamp \
     "$APP"
 
 echo "==> Verifying signature"
