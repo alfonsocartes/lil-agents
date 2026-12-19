@@ -88,6 +88,19 @@ public actor UsageRefresher {
     }
 
     public func refreshAll(settings: UsageSettings, minAge: TimeInterval = UsageRefresher.defaultMinAge) async -> UsageSnapshot {
+        let lock = CrossProcessLock(
+            url: snapshotStore.directory.appendingPathComponent("usage-refresh.lock")
+        )
+        do {
+            return try await lock.withLock {
+                await self.refreshAllLocked(settings: settings, minAge: minAge)
+            }
+        } catch {
+            return snapshotStore.load()
+        }
+    }
+
+    private func refreshAllLocked(settings: UsageSettings, minAge: TimeInterval) async -> UsageSnapshot {
         let initial = snapshotStore.load()
         let current = now()
         let effectiveSettings = currentSettings?() ?? settings
@@ -269,7 +282,7 @@ public actor UsageRefresher {
             }
             if error == .tokenExpired, injectedProvider(for: kind) == nil {
                 do {
-                    if let retried = try await retryAfterRefresh(kind: kind, current: current) {
+                    if let retried = try await retryAfterRefresh(kind: kind, failedRaw: workingRaw, current: current) {
                         return SlotOutcome(slot: retried, updated: true)
                     }
                 } catch is CancellationError {
@@ -351,7 +364,13 @@ public actor UsageRefresher {
         guard TokenRefresh.needsRefresh(kind: kind, raw: raw, now: current) else { return raw }
         do {
             guard let updated = try await TokenRefresh.refresh(
-                kind: kind, tokens: tokens, transport: transport, now: current, gate: refreshGate
+                kind: kind,
+                tokens: tokens,
+                transport: transport,
+                now: current,
+                gate: refreshGate,
+                lockDirectory: snapshotStore.directory,
+                previousRaw: raw
             ) else { return raw }
             return updated
         } catch {
@@ -359,9 +378,15 @@ public actor UsageRefresher {
         }
     }
 
-    private func retryAfterRefresh(kind: ProviderKind, current: Date) async throws -> ProviderSnapshot? {
+    private func retryAfterRefresh(kind: ProviderKind, failedRaw: String, current: Date) async throws -> ProviderSnapshot? {
         guard let updated = try await TokenRefresh.refresh(
-            kind: kind, tokens: tokens, transport: transport, now: current, gate: refreshGate
+            kind: kind,
+            tokens: tokens,
+            transport: transport,
+            now: current,
+            gate: refreshGate,
+            lockDirectory: snapshotStore.directory,
+            previousRaw: failedRaw
         ) else { return nil }
         let provider = try makeFetcher(kind: kind, raw: updated, current: current)
         let usage = try await provider.fetchUsage()

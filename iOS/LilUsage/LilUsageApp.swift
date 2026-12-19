@@ -16,9 +16,14 @@ struct LilUsageApp: App {
                 .environment(refresh)
         }
         .onChange(of: scenePhase, initial: true) { _, phase in
-            if phase == .active {
+            switch phase {
+            case .active:
                 Task { await refresh.refreshAll() }
                 RefreshController.scheduleBackgroundRefresh()
+            case .background:
+                RefreshController.scheduleBackgroundRefresh()
+            default:
+                break
             }
         }
     }

@@ -5,6 +5,7 @@ import WidgetKit
 struct ProviderUsageBody: View {
     let kind: ProviderKind
     let snapshot: ProviderSnapshot
+    var now: Date = Date()
     var layout: UsageWindowLine.Layout = .inlineReset
     var showsTitle: Bool = true
     var compact: Bool = false
@@ -53,7 +54,7 @@ struct ProviderUsageBody: View {
         if compact {
             compactWindowLine(label: label, window: window)
         } else {
-            UsageWindowLine(label: label, window: window, layout: layout)
+            UsageWindowLine(label: label, window: window, now: now, layout: layout)
         }
     }
 

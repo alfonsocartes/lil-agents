@@ -124,7 +124,7 @@ public enum WidgetSchedule {
     /// Next WidgetKit timeline wake: earliest per-enabled-provider future
     /// eligibility. When `lastAttemptAt + interval <= now` (stale snapshot),
     /// schedule `now + interval` instead of clamping to `now + 60` so
-    /// WidgetKit never spins every 60s when the widget only loads from disk.
+    /// WidgetKit never spins every 60s when a slot cannot refresh.
     public static func nextUpdate(
         snapshot: UsageSnapshot,
         now: Date = Date(),

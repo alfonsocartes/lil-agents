@@ -483,6 +483,51 @@ import Testing
         #expect(saved.claude == prior)
     }
 
+    @Test func concurrentRefreshersSharingDirectorySerializeAndAvoidDuplicateFetch() async {
+        final class DelayedCountingProvider: UsageProviding, Sendable {
+            private let usage: ProviderUsage
+            private let count = Mutex(0)
+            var callCount: Int { count.withLock { $0 } }
+
+            init(usage: ProviderUsage) { self.usage = usage }
+
+            func fetchUsage() async throws -> ProviderUsage {
+                count.withLock { $0 += 1 }
+                try await Task.sleep(for: .milliseconds(80))
+                return usage
+            }
+        }
+
+        let dir = makeTempDir(); defer { cleanup(dir) }
+        let provider = DelayedCountingProvider(usage: usage)
+        let tokens = MemoryTokenStore([.claude: "tok"])
+        let refresher1 = UsageRefresher(
+            snapshotStore: SnapshotStore(directory: dir),
+            tokens: tokens,
+            claudeProvider: provider,
+            now: { fixedNow },
+            refreshGate: TokenRefresh.Gate()
+        )
+        let refresher2 = UsageRefresher(
+            snapshotStore: SnapshotStore(directory: dir),
+            tokens: tokens,
+            claudeProvider: provider,
+            now: { fixedNow },
+            refreshGate: TokenRefresh.Gate()
+        )
+
+        let settings = UsageSettings(claudeEnabled: true)
+        async let first = refresher1.refreshAll(settings: settings, minAge: 60)
+        async let second = refresher2.refreshAll(settings: settings, minAge: 60)
+        let (snap1, snap2) = await (first, second)
+
+        #expect(provider.callCount == 1)
+        #expect(snap1.claude.usage == usage)
+        #expect(snap2.claude.usage == usage)
+        #expect(snap1.claude.lastAttemptAt == fixedNow)
+        #expect(snap2.claude.lastAttemptAt == fixedNow)
+    }
+
     private struct Env {
         var dir: URL
         var store: SnapshotStore

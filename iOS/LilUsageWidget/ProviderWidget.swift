@@ -29,6 +29,7 @@ struct ProviderWidgetView: View {
             ProviderUsageBody(
                 kind: entry.kind,
                 snapshot: entry.snapshot,
+                now: entry.date,
                 layout: family == .systemSmall ? .stackedReset : .inlineReset
             )
         } else {

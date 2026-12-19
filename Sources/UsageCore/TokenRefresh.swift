@@ -37,23 +37,39 @@ public enum TokenRefresh {
         transport: @escaping @Sendable (URLRequest) async throws -> (Data, URLResponse),
         now: Date = Date(),
         antigravityClientSecret: String? = AntigravityOAuth.clientSecret,
-        gate: Gate = .shared
+        gate: Gate = .shared,
+        lockDirectory: URL? = nil,
+        previousRaw: String? = nil
     ) async throws -> String? {
         try await gate.run(kind: kind) {
-            guard let raw = try tokens.load(kind: kind), !raw.isEmpty else {
-                return nil
+            let perform: @Sendable () async throws -> String? = {
+                guard let raw = try tokens.load(kind: kind), !raw.isEmpty else {
+                    return nil
+                }
+                if let previousRaw, raw != previousRaw {
+                    return raw
+                }
+                guard let updated = try await refreshUnlocked(
+                    kind: kind,
+                    raw: raw,
+                    transport: transport,
+                    now: now,
+                    antigravityClientSecret: antigravityClientSecret
+                ) else {
+                    return nil
+                }
+                try tokens.save(kind: kind, raw: updated)
+                return updated
             }
-            guard let updated = try await refreshUnlocked(
-                kind: kind,
-                raw: raw,
-                transport: transport,
-                now: now,
-                antigravityClientSecret: antigravityClientSecret
-            ) else {
-                return nil
+            if let lockDirectory {
+                let lock = CrossProcessLock(
+                    url: lockDirectory.appendingPathComponent("token-refresh-\(kind.rawValue).lock")
+                )
+                return try await lock.withLock {
+                    try await perform()
+                }
             }
-            try tokens.save(kind: kind, raw: updated)
-            return updated
+            return try await perform()
         }
     }
 

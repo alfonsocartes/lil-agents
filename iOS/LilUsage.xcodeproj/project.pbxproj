@@ -33,6 +33,7 @@
 		601DB948DD24E0FE43F49E45 /* HTTPRetryAfter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 66C4B260BA91967E2EFF279B /* HTTPRetryAfter.swift */; };
 		61F52142A5EA6087BF6F356E /* SnapshotStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = FE9075071FD4893AAB8D27D0 /* SnapshotStore.swift */; };
 		A1B2C3D4E5F60718293A4B5C /* RefreshCoalescer.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F60718293A4B5D /* RefreshCoalescer.swift */; };
+		B2C3D4E5F60718293A4B5C6D /* CrossProcessLock.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2C3D4E5F60718293A4B5C6E /* CrossProcessLock.swift */; };
 		62E413041B3D5FAB783BFCA0 /* ProviderChrome.swift in Sources */ = {isa = PBXBuildFile; fileRef = 513A7EE706C68A0CD1EB6922 /* ProviderChrome.swift */; };
 		6340C59E3D85681A8AC9BC36 /* UsageCore.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = A13FD1453D5F9A2E3E292336 /* UsageCore.framework */; };
 		636B847771F14A57A4AD6F93 /* LoopbackOAuthServer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 47871D76F1450AF538DC9B32 /* LoopbackOAuthServer.swift */; };
@@ -179,6 +180,7 @@
 		FCE99DBC87B7DAB753EA9E4E /* ProviderCard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProviderCard.swift; sourceTree = "<group>"; };
 		FE9075071FD4893AAB8D27D0 /* SnapshotStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SnapshotStore.swift; sourceTree = "<group>"; };
 		A1B2C3D4E5F60718293A4B5D /* RefreshCoalescer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RefreshCoalescer.swift; sourceTree = "<group>"; };
+		B2C3D4E5F60718293A4B5C6E /* CrossProcessLock.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrossProcessLock.swift; sourceTree = "<group>"; };
 		"TEMP_2606E0A2-6E8F-4C07-9E87-DFB6F2614B29" /* Config.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Config.xcconfig; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
@@ -293,6 +295,7 @@
 				FC3869779B61B1984D43A946 /* ClaudeUsageFetcher.swift */,
 				62D26D3F2AFBFA12CB27CBFF /* CodexDeviceAuth.swift */,
 				06067C8646E1802EBAD65C84 /* CodexUsageFetcher.swift */,
+				B2C3D4E5F60718293A4B5C6E /* CrossProcessLock.swift */,
 				58514AC3AAA179C68E5CF8C7 /* GrokDeviceAuth.swift */,
 				619AC59F7C281AA4FB7E9A30 /* GrokUsageFetcher.swift */,
 				2F691CCAF3170A9E67D5EFF3 /* HandoffEnablement.swift */,
@@ -502,6 +505,7 @@
 				8D5CFDE381D2A5525DAFB145 /* ClaudeUsageFetcher.swift in Sources */,
 				167CA38B66CFFBDAEAB41FD0 /* CodexDeviceAuth.swift in Sources */,
 				42FD3DA9E996FC356A7C472F /* CodexUsageFetcher.swift in Sources */,
+				B2C3D4E5F60718293A4B5C6D /* CrossProcessLock.swift in Sources */,
 				694DF515E782C818BFDE0CD6 /* GrokDeviceAuth.swift in Sources */,
 				CB33B75F3CFF828D4562EB68 /* GrokUsageFetcher.swift in Sources */,
 				601DB948DD24E0FE43F49E45 /* HTTPRetryAfter.swift in Sources */,

@@ -45,6 +45,7 @@ struct StackWidgetView: View {
                     ProviderUsageBody(
                         kind: kind,
                         snapshot: entry.snapshot[kind],
+                        now: entry.date,
                         compact: true
                     )
                 }
@@ -55,6 +56,7 @@ struct StackWidgetView: View {
                     ProviderUsageBody(
                         kind: kind,
                         snapshot: entry.snapshot[kind],
+                        now: entry.date,
                         layout: .inlineReset
                     )
                 }

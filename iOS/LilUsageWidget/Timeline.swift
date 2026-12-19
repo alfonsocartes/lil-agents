@@ -6,8 +6,18 @@ enum UsageTimeline {
     static let interval: TimeInterval = WidgetSchedule.defaultInterval
     static let appURL = URL(string: "lilusage://")!
 
-    static func loadAndMaybeRefresh() async -> UsageSnapshot {
+    private static let refresher = UsageRefresher(
+        snapshotStore: AppGroup.snapshotStore,
+        tokens: KeychainTokenStore(),
+        currentSettings: { EnabledSettings.settings }
+    )
+
+    static func loadSnapshot() -> UsageSnapshot {
         AppGroup.snapshotStore.load()
+    }
+
+    static func loadAndMaybeRefresh() async -> UsageSnapshot {
+        await refresher.refreshAll(settings: EnabledSettings.settings)
     }
 
     static func nextUpdate(snapshot: UsageSnapshot, now: Date = Date()) -> Date {
@@ -33,7 +43,9 @@ struct ProviderTimelineProvider: AppIntentTimelineProvider {
     }
 
     func snapshot(for configuration: SelectProviderIntent, in context: Context) async -> ProviderEntry {
-        await makeEntry(kind: configuration.provider.kind)
+        let full = UsageTimeline.loadSnapshot()
+        let kind = configuration.provider.kind
+        return ProviderEntry(date: Date(), kind: kind, snapshot: full[kind])
     }
 
     func timeline(for configuration: SelectProviderIntent, in context: Context) async -> Timeline<ProviderEntry> {
@@ -42,11 +54,6 @@ struct ProviderTimelineProvider: AppIntentTimelineProvider {
         let entry = ProviderEntry(date: Date(), kind: kind, snapshot: full[kind])
         let next = UsageTimeline.nextUpdate(snapshot: full, now: entry.date)
         return Timeline(entries: [entry], policy: .after(next))
-    }
-
-    private func makeEntry(kind: ProviderKind) async -> ProviderEntry {
-        let snapshot = await UsageTimeline.loadAndMaybeRefresh()
-        return ProviderEntry(date: Date(), kind: kind, snapshot: snapshot[kind])
     }
 }
 
@@ -60,22 +67,17 @@ struct StackTimelineProvider: TimelineProvider {
     }
 
     func getSnapshot(in context: Context, completion: @escaping @Sendable (StackEntry) -> Void) {
-        Task {
-            completion(await makeEntry())
-        }
+        let snapshot = UsageTimeline.loadSnapshot()
+        completion(StackEntry(date: Date(), snapshot: snapshot, settings: EnabledSettings.settings))
     }
 
     func getTimeline(in context: Context, completion: @escaping @Sendable (Timeline<StackEntry>) -> Void) {
         Task {
-            let entry = await makeEntry()
+            let snapshot = await UsageTimeline.loadAndMaybeRefresh()
+            let entry = StackEntry(date: Date(), snapshot: snapshot, settings: EnabledSettings.settings)
             let next = UsageTimeline.nextUpdate(snapshot: entry.snapshot, now: entry.date)
             completion(Timeline(entries: [entry], policy: .after(next)))
         }
-    }
-
-    private func makeEntry() async -> StackEntry {
-        let snapshot = await UsageTimeline.loadAndMaybeRefresh()
-        return StackEntry(date: Date(), snapshot: snapshot, settings: EnabledSettings.settings)
     }
 }
 

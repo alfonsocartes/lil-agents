@@ -415,6 +415,33 @@ struct CredentialBlobTests {
         #expect(try tokens.load(kind: .claude) == first)
     }
 
+    @Test func refreshWithLockDirectorySkipsNetworkWhenStoredTokenAlreadyRotated() async throws {
+        let dir = makeTempDir(); defer { cleanup(dir) }
+        let previousRaw = CredentialBlob.claude(
+            OAuthTokens(accessToken: "old", refreshToken: "ref-1", expiresAt: fixedNow)
+        )
+        let rotatedRaw = CredentialBlob.claude(
+            OAuthTokens(accessToken: "already-fresh", refreshToken: "ref-2", expiresAt: fixedNow.addingTimeInterval(3600))
+        )
+        let tokens = MemoryTokenStore([.claude: rotatedRaw])
+        let spy = TransportSpy([
+            .success(status: 200, body: Data(#"{"access_token":"should-not-call","refresh_token":"ref-3","expires_in":3600}"#.utf8)),
+        ])
+
+        let result = try await TokenRefresh.refresh(
+            kind: .claude,
+            tokens: tokens,
+            transport: spy.handle,
+            now: fixedNow,
+            gate: TokenRefresh.Gate(),
+            lockDirectory: dir,
+            previousRaw: previousRaw
+        )
+
+        #expect(spy.callCount == 0)
+        #expect(result == rotatedRaw)
+    }
+
     @Test func refreshMaps429And5xxWithoutTriggeringTokenExpired() async {
         let raw = CredentialBlob.claude(
             OAuthTokens(accessToken: "old", refreshToken: "ref-1", expiresAt: fixedNow)
